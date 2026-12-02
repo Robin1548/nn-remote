@@ -16,6 +16,8 @@ public class NnConfig {
     public String uniqueId = "";
     public String clientName = "nn远程";
     public String agentToken = "";
+    /** 配对码 secure=1：NNP2 控制通道使用 AES-GCM。 */
+    public boolean requireSecureCtrl = false;
     /** 自建中继地址，如 https://relay.example.com:34433/nn；空 = 只走局域网直连 */
     public String relayUrl = "";
     /** P2P 打洞用的 STUN 主机（空则用中继主机；都空则不打洞） */
@@ -106,6 +108,7 @@ public class NnConfig {
         cfg.vkOpacityPct = sp.getInt("vk_opacity_pct", 65);
         String savedToken = sp.getString("agent_token", "");
         if (!savedToken.isEmpty()) cfg.agentToken = savedToken;
+        cfg.requireSecureCtrl = sp.getBoolean("require_secure_ctrl", false);
         if (sp.getInt("pref_ui_ver", 0) < 280) {
             cfg.defaultControlMode = "pointer_mode";
             cfg.pointerSensitivity = 1.45f;
@@ -170,6 +173,7 @@ public class NnConfig {
                 .putInt("vk_opacity_pct", vkOpacityPct)
                 .putString("quality_preset", qualityPreset == null ? "auto" : qualityPreset)
                 .putString("agent_token", agentToken == null ? "" : agentToken.trim())
+                .putBoolean("require_secure_ctrl", requireSecureCtrl)
                 .putString("host_name", nz(hostName))
                 .putString("relay_url", nz(relayUrl))
                 .putString("stun_host", nz(stunHost))
@@ -216,6 +220,7 @@ public class NnConfig {
             agentToken = o.getString("token");
             hostName = o.optString("name", "");
             relayUrl = o.optString("relay", "");
+            requireSecureCtrl = o.optInt("secure", 0) != 0;
             stunHost = o.optString("stun", "");
             lanCandidates.clear();
             JSONArray lan = o.optJSONArray("lan");

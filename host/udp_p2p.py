@@ -13,6 +13,7 @@ import time
 from typing import Optional
 
 import numpy as np
+import nnp_secure
 import webrtc_stream
 
 MAGIC = b"NNP2"
@@ -21,6 +22,7 @@ PTYPE_PONG = 0x02
 PTYPE_PUNCH = 0x03
 PTYPE_CTRL = 0x10
 PTYPE_CTRL_ACK = 0x11
+PTYPE_CTRL_ENC = 0x15
 PTYPE_PLI = 0x12
 PTYPE_SERVER_EVENT = 0x13
 PTYPE_NACK = 0x14
@@ -339,10 +341,10 @@ class _PeerSession:
     __slots__ = (
         "sid", "sock", "addr", "last_seen", "stream_active", "want_h264",
         "need_kf", "is_lan", "min_rtt_ms", "cur_rtt_ms", "loss_permille",
-        "fec_recovered", "congested",
+        "fec_recovered", "congested", "ctrl_key", "ctrl_replay", "secure_required",
     )
 
-    def __init__(self, sid: bytes, sock: socket.socket, addr: tuple, now: float, stream_active: bool, want_h264: bool = False):
+    def __init__(self, sid: bytes, sock: socket.socket, addr: tuple, now: float, stream_active: bool, want_h264: bool = False, ctrl_key: bytes = b"", secure_required: bool = False):
         self.sid = sid
         self.sock = sock
         self.addr = addr
@@ -356,6 +358,9 @@ class _PeerSession:
         self.loss_permille = 0
         self.fec_recovered = 0
         self.congested = False
+        self.ctrl_key = ctrl_key
+        self.ctrl_replay = nnp_secure.ReplayWindow()
+        self.secure_required = bool(secure_required)
 
 
 class _PendingPunch:
@@ -771,6 +776,7 @@ class UdpP2PServer:
                 return
             stream_active = (flags & 0x01) != 0
             want_h264 = (flags & 0x02) != 0
+            secure_ctrl = (flags & 0x04) != 0
             qos_tuple = None
             if len(data) >= HELLO_STRUCT.size + HELLO_QOS_STRUCT.size:
                 qos_tuple = HELLO_QOS_STRUCT.unpack_from(data, HELLO_STRUCT.size)
@@ -783,7 +789,12 @@ class UdpP2PServer:
                 addr_ip = str(addr[0])
                 peer_is_lan = is_private_lan_ip(addr_ip)
                 if sess is None:
-                    sess = _PeerSession(sid, sock, addr, now, stream_active, want_h264=want_h264)
+                    ctrl_key = nnp_secure.derive_key(self._token, sid)
+                    sess = _PeerSession(
+                        sid, sock, addr, now, stream_active,
+                        want_h264=want_h264, ctrl_key=ctrl_key,
+                        secure_required=secure_ctrl,
+                    )
                     self._sessions[sid] = sess
                     became_active = stream_active
                 else:
@@ -797,6 +808,7 @@ class UdpP2PServer:
                     sess.last_seen = now
                     sess.stream_active = stream_active
                     sess.want_h264 = want_h264
+                    sess.secure_required = sess.secure_required or secure_ctrl
                     if (stream_active and not was_active) or (stream_active and want_h264 != was_h264):
                         sess.need_kf = True
                         became_active = True
@@ -866,7 +878,7 @@ class UdpP2PServer:
                     self._nack_rtx_sent += len(to_resend)
             return
 
-        if ptype == PTYPE_CTRL and len(data) >= CTRL_HDR_STRUCT.size:
+        if ptype in (PTYPE_CTRL, PTYPE_CTRL_ENC) and len(data) >= CTRL_HDR_STRUCT.size:
             _, _, need_ack, _, tag, ctrl_seq, sid = CTRL_HDR_STRUCT.unpack_from(data, 0)
             if tag != self._auth_tag:
                 return
@@ -876,7 +888,26 @@ class UdpP2PServer:
                     sess.sock = sock
                     sess.addr = addr
                     sess.last_seen = now
-            raw_json = data[CTRL_HDR_STRUCT.size :]
+            if ptype == PTYPE_CTRL_ENC:
+                if sess is None or not sess.ctrl_key:
+                    return
+                sess.secure_required = True
+                raw_json = nnp_secure.decrypt(
+                    sess.ctrl_key,
+                    ctrl_seq,
+                    data[: CTRL_HDR_STRUCT.size],
+                    data[CTRL_HDR_STRUCT.size :],
+                )
+                if raw_json is None:
+                    return
+            else:
+                if sess is not None and sess.secure_required:
+                    return
+                raw_json = data[CTRL_HDR_STRUCT.size :]
+            if sess is not None and not sess.ctrl_replay.accept(
+                ctrl_seq, allow_duplicate=(need_ack != 0)
+            ):
+                return
             dedup_key = (sid, ctrl_seq)
             if need_ack != 0:
                 cached_resp = None

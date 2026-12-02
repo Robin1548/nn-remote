@@ -233,6 +233,8 @@ def pair_code(token: str) -> str:
         "port": CONFIG["http_port"],
         "relay": relay_base_url(),
         "easytier": et if et.get("node") else None,
+        # 新配对的客户端可以要求 NNP2 控制通道使用 AES-GCM；旧客户端忽略该字段。
+        "secure": 1,
     }
     raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     return "nn1:" + base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")

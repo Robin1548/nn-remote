@@ -101,6 +101,10 @@ public class NativeFrameStreamEngine {
     public void setTargetBitrateKbps(int kbps) {
         this.bitrateKbps = Math.max(0, kbps);
     }
+
+    public void setSecureControl(boolean enabled) {
+        udpP2P.setSecureControl(enabled);
+    }
     private volatile int lastSrcW = 2560;
     private volatile int lastSrcH = 1440;
     private volatile int lastRttMs = 30;

@@ -70,6 +70,7 @@ public class UdpP2PClient {
     private static final byte PTYPE_PUNCH = 0x03;
     private static final byte PTYPE_CTRL = 0x10;
     private static final byte PTYPE_CTRL_ACK = 0x11;
+    private static final byte PTYPE_CTRL_ENC = 0x15;
     private static final byte PTYPE_PLI = 0x12;
     private static final byte PTYPE_SERVER_EVENT = 0x13;
     private static final byte PTYPE_NACK = 0x14;
@@ -174,6 +175,8 @@ public class UdpP2PClient {
     private byte[] sid = new byte[8];
     private String sidHex = "";
     private String token = "";
+    private volatile boolean secureControl = false;
+    private volatile byte[] ctrlKey = null;
     private String signalBaseUrl = "";
     private volatile SignalingSender signalingSender;
     private volatile PacketHandler packetHandler;
@@ -240,6 +243,17 @@ public class UdpP2PClient {
     }
 
     public boolean isPreferH264() { return preferH264; }
+
+    /** 由 NativeFrameStreamEngine 在 start() 前设置；配对码带 secure=1 时开启。 */
+    public void setSecureControl(boolean enabled) {
+        this.secureControl = enabled;
+        if (enabled && sid != null && sidHex != null && !sidHex.isEmpty()) {
+            this.ctrlKey = NnpSecure.deriveKey(token, sid);
+        } else if (!enabled) {
+            this.ctrlKey = null;
+        }
+    }
+
     public int getHealthyPongCount() { return healthyPongCount.get(); }
     public long getConnectedSinceMs() { return connectedSinceMs; }
 
@@ -263,6 +277,7 @@ public class UdpP2PClient {
         this.sid = new byte[8];
         new SecureRandom().nextBytes(this.sid);
         this.sidHex = toHex(this.sid);
+        this.ctrlKey = secureControl ? NnpSecure.deriveKey(this.token, this.sid) : null;
         this.signalingSender = sender;
         this.packetHandler = handler;
 
@@ -358,23 +373,37 @@ public class UdpP2PClient {
         }
     }
 
-    public boolean sendControlFast(JSONObject msg) {
-        if (!isConnected() || msg == null) return false;
+    private byte[] buildControlPacket(JSONObject msg, boolean needAck, int seq) {
         try {
             byte[] jsonBytes = msg.toString().getBytes(StandardCharsets.UTF_8);
-            ByteBuffer bb = ByteBuffer.allocate(28 + jsonBytes.length).order(ByteOrder.BIG_ENDIAN);
-            bb.put(MAGIC);
-            bb.put(PTYPE_CTRL);
-            bb.put((byte) 0);
-            bb.putShort((short) 0);
-            bb.put(authTag);
-            bb.putInt(ctrlSeqGen.incrementAndGet());
-            bb.put(sid);
-            bb.put(jsonBytes);
-            return sendToActive(bb.array());
+            ByteBuffer hb = ByteBuffer.allocate(28).order(ByteOrder.BIG_ENDIAN);
+            hb.put(MAGIC);
+            hb.put(secureControl ? PTYPE_CTRL_ENC : PTYPE_CTRL);
+            hb.put((byte) (needAck ? 1 : 0));
+            hb.putShort((short) 0);
+            hb.put(authTag);
+            hb.putInt(seq);
+            hb.put(sid);
+            byte[] header = hb.array();
+            byte[] payload = jsonBytes;
+            if (secureControl) {
+                if (ctrlKey == null) return null;
+                payload = NnpSecure.encrypt(ctrlKey, seq, header, jsonBytes);
+            }
+            ByteBuffer out = ByteBuffer.allocate(header.length + payload.length);
+            out.put(header);
+            out.put(payload);
+            return out.array();
         } catch (Exception e) {
-            return false;
+            return null;
         }
+    }
+
+    public boolean sendControlFast(JSONObject msg) {
+        if (!isConnected() || msg == null) return false;
+        int seq = ctrlSeqGen.incrementAndGet();
+        byte[] pkt = buildControlPacket(msg, false, seq);
+        return pkt != null && sendToActive(pkt);
     }
 
     public boolean sendControlReliable(JSONObject msg, int ackTimeoutMs) {
@@ -383,18 +412,8 @@ public class UdpP2PClient {
         CountDownLatch latch = new CountDownLatch(1);
         pendingAcks.put(seq, latch);
         try {
-            byte[] jsonBytes = msg.toString().getBytes(StandardCharsets.UTF_8);
-            ByteBuffer bb = ByteBuffer.allocate(28 + jsonBytes.length).order(ByteOrder.BIG_ENDIAN);
-            bb.put(MAGIC);
-            bb.put(PTYPE_CTRL);
-            bb.put((byte) 1);
-            bb.putShort((short) 0);
-            bb.put(authTag);
-            bb.putInt(seq);
-            bb.put(sid);
-            bb.put(jsonBytes);
-            byte[] pkt = bb.array();
-
+            byte[] pkt = buildControlPacket(msg, true, seq);
+            if (pkt == null) return false;
             if (!sendToActive(pkt)) return false;
             int wait1 = Math.max(30, Math.min(75, ackTimeoutMs / 3));
             if (latch.await(wait1, TimeUnit.MILLISECONDS)) return true;
@@ -1212,6 +1231,7 @@ public class UdpP2PClient {
 
     private byte[] buildHelloPacket(boolean active) {
         int hFlags = active ? (preferH264 ? 0x03 : 0x01) : 0x00;
+        if (secureControl) hFlags |= 0x04;
         ByteBuffer bb = ByteBuffer.allocate(40).order(ByteOrder.BIG_ENDIAN);
         bb.put(MAGIC);
         bb.put(PTYPE_HELLO);
