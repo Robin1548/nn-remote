@@ -34,11 +34,14 @@ SHIFTED = {"1": "!", "2": "@", "3": "#", "4": "$", "5": "%", "6": "^", "7": "&",
            ",": "<", ".": ">", "/": "?"}
 
 
-def key(name, code=None, width=1.0, style="", shift=None):
+def key(name, code=None, width=1.0, style="", shift=None, force_shift=False):
     k = {"displayName": name, "keyCode": KC[code] if isinstance(code, str) else (code if code is not None else KC[name]),
          "width": width}
     if style:
         k["style"] = style
+    if force_shift:
+        # 符号面板直接显示 shifted 字符，点击时必须让主机按下 Shift。
+        k["forceShift"] = True
     s = shift if shift is not None else SHIFTED.get(name)
     if s:
         k["shiftDisplayName"] = s
@@ -68,9 +71,9 @@ main_board = board([
 ])
 
 symbol = board([
-    row(*[key(SHIFTED[c], c, shift="") for c in "1234567890"], fn_key("⌫", "DEL", 1.4)),
+    row(*[key(SHIFTED[c], c, shift="", force_shift=True) for c in "1234567890"], fn_key("⌫", "DEL", 1.4)),
     row(*[key(c) for c in "`-=[]\\;',./"]),
-    row(*[key(SHIFTED[c], c, shift="") for c in "`-=[]\\;',./"]),
+    row(*[key(SHIFTED[c], c, shift="", force_shift=True) for c in "`-=[]\\;',./"]),
     row(fn_key("Shift", "SHIFT", 1.6), fn_key("Tab", "TAB", 1.3), key("Space", "SPACE", 4.0),
         fn_key("⏎", "ENTER", 1.8)),
     row(fn_key("Ctrl", "CTRL", 1.2), fn_key("Alt", "ALT", 1.2), fn_key("ABC", 0, 1.4),

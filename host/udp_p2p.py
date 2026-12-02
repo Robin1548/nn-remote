@@ -1051,8 +1051,8 @@ class UdpP2PServer:
                 continue
 
             target_bps = webrtc_stream.live_frame_hub.get_effective_bitrate_bps() if use_h264 else 8_000_000
-            # Enable XOR-FEC for H.264 multi-fragment frames when not congested 
-            enable_fec = use_h264 and frag_cnt >= 2 and flags != webrtc_stream.FLAG_UNCHANGED and (not any_congested)
+            # Enable XOR-FEC for H.264 and NNF2 multi-fragment frames when not congested.
+            enable_fec = frag_cnt >= 2 and flags != webrtc_stream.FLAG_UNCHANGED and (not any_congested)
             group_chunks: list[bytes] = []
             group_start_idx = 0
             fec_sent_this_frame = 0
@@ -1073,7 +1073,7 @@ class UdpP2PServer:
                     )
                     + chunk
                 )
-                if use_h264 and flags != webrtc_stream.FLAG_UNCHANGED:
+                if flags != webrtc_stream.FLAG_UNCHANGED:
                     with self._frag_lock:
                         self._frag_cache[(seq & 0xFFFFFFFF, frag_idx)] = datagram
                         while len(self._frag_cache) > 1024:

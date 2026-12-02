@@ -15,7 +15,6 @@ import android.graphics.SurfaceTexture;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -61,6 +60,7 @@ import com.limelight.nvstream.input.MouseButtonPacket;
 import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.preferences.PreferenceConfiguration;
 import com.yg.nnremote.R;
+import com.yg.nnremote.core.DownloadHelper;
 import com.yg.nnremote.core.HostAgentClient;
 import com.yg.nnremote.core.NativeFrameStreamEngine;
 import com.yg.nnremote.core.PhysicalNetHelper;
@@ -75,8 +75,6 @@ import com.yg.nnremote.ui.kit.NnToolbarView;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.ByteArrayOutputStream;
-import java.io.File;
 import java.io.InputStream;
 import java.util.HashMap;
 import java.util.Locale;
@@ -1602,11 +1600,9 @@ public class StreamActivity extends AppCompatActivity implements SurfaceHolder.C
             toast("开始下载 " + name);
             bgExec.execute(() -> {
                 try {
-                    File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "nnRemote");
-                    if (!dir.exists()) //noinspection ResultOfMethodCallIgnored
-                        dir.mkdirs();
-                    agent.downloadFile(remotePath, new File(dir, name));
-                    ui.post(() -> toast("已保存到 Download/nnRemote/" + name));
+                    String saved = DownloadHelper.saveToDownloads(StreamActivity.this, name,
+                            out -> agent.downloadFileTo(remotePath, out));
+                    ui.post(() -> toast("已保存到 " + saved));
                 } catch (Exception e) {
                     ui.post(() -> toast("下载失败"));
                 }
@@ -1742,12 +1738,8 @@ public class StreamActivity extends AppCompatActivity implements SurfaceHolder.C
         bgExec.execute(() -> {
             try (InputStream is = getContentResolver().openInputStream(uri)) {
                 if (is == null) return;
-                ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                byte[] buf = new byte[16384];
-                int n;
-                while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
                 String name = queryDisplayName(uri);
-                agent.uploadFile(name, bos.toByteArray());
+                agent.uploadFileStream(name, is);
                 ui.post(() -> {
                     toast("文件已发送至电脑");
                     if (done != null) done.run();

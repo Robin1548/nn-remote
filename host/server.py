@@ -213,7 +213,7 @@ app = FastAPI(title="NN-Remote Host Agent", version="1.0.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -494,13 +494,7 @@ def api_input_mouse(req: MouseInputReq):
         if req.display_index is not None
         else webrtc_stream.live_frame_hub.get_stream_params().get("display_index", 0)
     )
-    displays = win_display.list_displays()
-    if 0 <= int(disp_idx) < len(displays):
-        d = displays[int(disp_idx)]
-        rect = (d["x"], d["y"], d["width"], d["height"])
-    elif displays:
-        d = displays[0]
-        rect = (d["x"], d["y"], d["width"], d["height"])
+    rect = webrtc_stream.rtc_manager.get_display_rect(disp_idx)
     sent = win_input.send_mouse(
         req.event,
         dx=req.dx,

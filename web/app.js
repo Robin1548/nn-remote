@@ -62,7 +62,7 @@
     // NNF2 decode + stable stats state
     decodingBusy: false,
     pendingKeyframe: null,
-    pendingDelta: null,
+    pendingDeltas: [],
     decodedFramesWin: 0,
     unchangedWin: 0,
     statsWinTs: performance.now(),
@@ -390,9 +390,15 @@
       const job = { slice, frameW, frameH, patchX, patchY, flags };
       if (flags === 2) {
         state.pendingKeyframe = job;
-        state.pendingDelta = null;
+        state.pendingDeltas.length = 0;
       } else {
-        state.pendingDelta = job;
+        if (state.pendingDeltas.length >= 8) {
+          // 解码跟不上时不要静默丢脏矩形，否则画面会残留到下一个关键帧。
+          state.pendingDeltas.length = 0;
+          requestNnf2Keyframe();
+          return;
+        }
+        state.pendingDeltas.push(job);
       }
       drainDecodeQueue();
     };
@@ -433,10 +439,9 @@
     if (state.decodingBusy) return;
     state.decodingBusy = true;
     try {
-      while (state.pendingKeyframe || state.pendingDelta) {
-        const job = state.pendingKeyframe || state.pendingDelta;
+      while (state.pendingKeyframe || state.pendingDeltas.length > 0) {
+        const job = state.pendingKeyframe || state.pendingDeltas.shift();
         if (state.pendingKeyframe) state.pendingKeyframe = null;
-        else state.pendingDelta = null;
 
         const blob = new Blob([job.slice], { type: 'image/jpeg' });
         const bmp = await createImageBitmap(blob);
@@ -465,7 +470,14 @@
       state.streamWs = null;
     }
     state.pendingKeyframe = null;
-    state.pendingDelta = null;
+    state.pendingDeltas.length = 0;
+  }
+
+  function requestNnf2Keyframe() {
+    const ws = state.streamWs;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      try { ws.send(JSON.stringify({ t: 'keyframe' })); } catch (e) {}
+    }
   }
 
   // ====== Enter / Exit Desktop ======

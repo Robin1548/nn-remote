@@ -7,52 +7,62 @@
         {
           "displayName": "!",
           "keyCode": 8,
-          "width": 1.0
+          "width": 1.0,
+          "forceShift": true
         },
         {
           "displayName": "@",
           "keyCode": 9,
-          "width": 1.0
+          "width": 1.0,
+          "forceShift": true
         },
         {
           "displayName": "#",
           "keyCode": 10,
-          "width": 1.0
+          "width": 1.0,
+          "forceShift": true
         },
         {
           "displayName": "$",
           "keyCode": 11,
-          "width": 1.0
+          "width": 1.0,
+          "forceShift": true
         },
         {
           "displayName": "%",
           "keyCode": 12,
-          "width": 1.0
+          "width": 1.0,
+          "forceShift": true
         },
         {
           "displayName": "^",
           "keyCode": 13,
-          "width": 1.0
+          "width": 1.0,
+          "forceShift": true
         },
         {
           "displayName": "&",
           "keyCode": 14,
-          "width": 1.0
+          "width": 1.0,
+          "forceShift": true
         },
         {
           "displayName": "*",
           "keyCode": 15,
-          "width": 1.0
+          "width": 1.0,
+          "forceShift": true
         },
         {
           "displayName": "(",
           "keyCode": 16,
-          "width": 1.0
+          "width": 1.0,
+          "forceShift": true
         },
         {
           "displayName": ")",
           "keyCode": 7,
-          "width": 1.0
+          "width": 1.0,
+          "forceShift": true
         },
         {
           "displayName": "⌫",
@@ -139,57 +149,68 @@
         {
           "displayName": "~",
           "keyCode": 68,
-          "width": 1.0
+          "width": 1.0,
+          "forceShift": true
         },
         {
           "displayName": "_",
           "keyCode": 69,
-          "width": 1.0
+          "width": 1.0,
+          "forceShift": true
         },
         {
           "displayName": "+",
           "keyCode": 70,
-          "width": 1.0
+          "width": 1.0,
+          "forceShift": true
         },
         {
           "displayName": "{",
           "keyCode": 71,
-          "width": 1.0
+          "width": 1.0,
+          "forceShift": true
         },
         {
           "displayName": "}",
           "keyCode": 72,
-          "width": 1.0
+          "width": 1.0,
+          "forceShift": true
         },
         {
           "displayName": "|",
           "keyCode": 73,
-          "width": 1.0
+          "width": 1.0,
+          "forceShift": true
         },
         {
           "displayName": ":",
           "keyCode": 74,
-          "width": 1.0
+          "width": 1.0,
+          "forceShift": true
         },
         {
           "displayName": "\"",
           "keyCode": 75,
-          "width": 1.0
+          "width": 1.0,
+          "forceShift": true
         },
         {
           "displayName": "<",
           "keyCode": 55,
-          "width": 1.0
+          "width": 1.0,
+          "forceShift": true
         },
         {
           "displayName": ">",
           "keyCode": 56,
-          "width": 1.0
+          "width": 1.0,
+          "forceShift": true
         },
         {
           "displayName": "?",
           "keyCode": 76,
-          "width": 1.0
+          "width": 1.0,
+          "forceShift": true
         }
       ]
     },

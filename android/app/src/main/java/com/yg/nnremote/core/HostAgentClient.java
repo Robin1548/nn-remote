@@ -5,9 +5,9 @@ import android.annotation.SuppressLint;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.File;
-import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.Proxy;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -256,10 +256,24 @@ public class HostAgentClient {
         }
     }
 
-    public JSONObject uploadFile(String fileName, byte[] bytes) throws Exception {
+    /** 流式上传：不把整个文件读进内存，避免大文件 OOM。 */
+    public JSONObject uploadFileStream(String fileName, InputStream in) throws Exception {
+        RequestBody fileBody = new RequestBody() {
+            @Override public MediaType contentType() {
+                return MediaType.parse("application/octet-stream");
+            }
+
+            @Override public void writeTo(okio.BufferedSink sink) throws IOException {
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    sink.write(buf, 0, n);
+                }
+            }
+        };
         RequestBody body = new MultipartBody.Builder()
                 .setType(MultipartBody.FORM)
-                .addFormDataPart("file", fileName, RequestBody.create(bytes, MediaType.parse("application/octet-stream")))
+                .addFormDataPart("file", fileName, fileBody)
                 .build();
         try (Response r = clientFor(baseUrl).newCall(reqBuilder("/api/files/upload").post(body).build()).execute()) {
             if (!r.isSuccessful() || r.body() == null) throw new RuntimeException("HTTP " + r.code());
@@ -267,14 +281,15 @@ public class HostAgentClient {
         }
     }
 
-    public void downloadFile(String remotePath, File destFile) throws Exception {
+    /** 流式下载到任意 OutputStream（MediaStore 或应用私有目录）。 */
+    public void downloadFileTo(String remotePath, OutputStream out) throws Exception {
         String url = "/api/files/download?path=" + URLEncoder.encode(remotePath, StandardCharsets.UTF_8.name());
         try (Response r = clientFor(baseUrl).newCall(reqBuilder(url).get().build()).execute()) {
             if (!r.isSuccessful() || r.body() == null) throw new RuntimeException("HTTP " + r.code());
-            try (InputStream is = r.body().byteStream(); FileOutputStream fos = new FileOutputStream(destFile)) {
+            try (InputStream is = r.body().byteStream()) {
                 byte[] buf = new byte[16384];
                 int n;
-                while ((n = is.read(buf)) > 0) fos.write(buf, 0, n);
+                while ((n = is.read(buf)) > 0) out.write(buf, 0, n);
             }
         }
     }

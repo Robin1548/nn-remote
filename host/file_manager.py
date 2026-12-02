@@ -21,17 +21,27 @@ ALLOWED_ROOTS = [
 ]
 
 
+def _is_allowed(path: Path) -> bool:
+    try:
+        p = path.resolve()
+    except Exception:
+        return False
+    for root in ALLOWED_ROOTS:
+        try:
+            r = root.resolve()
+        except Exception:
+            continue
+        if p == r or r in p.parents:
+            return True
+    return False
+
+
 def safe_resolve(path_str: Optional[str]) -> Path:
     if not path_str:
         return UPLOAD_DIR
     p = Path(path_str).resolve()
-    for root in ALLOWED_ROOTS:
-        try:
-            r = root.resolve()
-            if p == r or r in p.parents:
-                return p
-        except Exception:
-            continue
+    if _is_allowed(p):
+        return p
     raise PermissionError(f"Access outside allowed roots: {path_str}")
 
 
@@ -107,8 +117,9 @@ def list_directory(path_str: Optional[str] = None) -> dict:
             })
         except OSError:
             continue
+    parent = target.parent
     return {
         "path": str(target),
-        "parent": str(target.parent) if target.parent != target else "",
+        "parent": str(parent) if parent != target and _is_allowed(parent) else "",
         "entries": entries[:300],
     }
