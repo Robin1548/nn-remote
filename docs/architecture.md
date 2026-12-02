@@ -20,7 +20,7 @@
 
 ## 连接建立
 
-1. **配对**：主机端首次启动生成访问令牌，并把「令牌 + 局域网 IP + 中继地址 + EasyTier 配置」打包成配对码（`nn1:` + base64url JSON，见 `host/nn_config.py::pair_code`）。手机粘贴后写入本地配置（`NnConfig.applyPairCode`）。
+1. **配对**：主机端首次启动生成访问令牌，并把「令牌 + 局域网 IP + 中继地址 + EasyTier 配置 + `secure` 标记」打包成配对码（`nn1:` + base64url JSON，见 `host/nn_config.py::pair_code`）。手机粘贴后写入本地配置（`NnConfig.applyPairCode`）。升级后重新配对一次，手机端才会启用加密控制。
 2. **选路**（`P2PRouteManager`）：并发探测以下几条路径，取最快的一条：
    - 配对码里的局域网 IP 和手动填写的 IP（HTTP 48080）
    - 中继 `/nn/api/info`
@@ -58,7 +58,8 @@ DXGI 桌面复制 ─► BGRA 帧 ─► NVENC h264（超低延迟，p3，空间
 |---|---|---|
 | HELLO / PONG | 0x01 / 0x02 | 保活与 RTT 测量；HELLO 尾部附带 QoS 遥测（minRtt / curRtt / 丢包率） |
 | PUNCH | 0x03 | 打洞 |
-| CTRL / CTRL_ACK | 0x10 / 0x11 | 键鼠等控制消息（JSON），可靠投递 |
+| CTRL / CTRL_ACK | 0x10 / 0x11 | 键鼠等控制消息（JSON），可靠投递；旧客户端兼容 |
+| CTRL_ENC | 0x15 | AES-256-GCM 加密的控制消息（JSON），头部 28 字节作 AAD |
 | PLI | 0x12 | 请求关键帧（最小间隔 200 ms） |
 | SERVER_EVENT | 0x13 | 主机事件：输入框获得焦点、光标形状变化等 |
 | NACK | 0x14 | 单包重传请求 |
@@ -67,6 +68,10 @@ DXGI 桌面复制 ─► BGRA 帧 ─► NVENC h264（超低延迟，p3，空间
 | BYE | 0x1F | 断开 |
 
 包的认证标签是 `sha256("nnp2:" + 令牌)` 的前 8 字节，这样不知道令牌的人发来的包会被直接丢弃。
+
+配对码带 `secure: 1` 时，安卓端控制包改用 `CTRL_ENC`：每会话密钥 `key = SHA256("nnp2-ctrl-v1:" + 令牌 + sid)`，nonce 为 8 字节 0 + 4 字节序号，AES-GCM tag 128 bit，28 字节 CTRL 头作为 AAD。HELLO flags 的 `0x04` 位声明要求加密，主机收到后拒绝该会话的明文 CTRL。未知 sid 的 `CTRL` / `CTRL_ENC` 一律丢弃，客户端必须先发 HELLO 建立会话。
+
+默认仍接受明文 `CTRL`，以兼容旧版安卓和开鸿客户端；因此默认只保证控制内容保密，不防伪造/降级。开启 `nnp2.require_secure_ctrl`（或环境变量 `NN_NNP2_REQUIRE_SECURE_CTRL=1`）后，主机会拒绝所有明文控制，包括不带 `0x04` 标志的 HELLO 会话；旧客户端将无法控制，修改后需重启主机端。`CTRL_ACK` 的响应体仍为明文，当前只加密控制请求。当前视频帧仍为明文。
 
 ## 视频帧封装
 

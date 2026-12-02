@@ -41,6 +41,11 @@
     "state_file": ""
   },
 
+  "nnp2": {
+    "_说明": "控制通道策略。默认 false 兼容旧版安卓和开鸿客户端（明文 CTRL）；设为 true 后只接受 CTRL_ENC，旧客户端将无法控制。也可用环境变量 NN_NNP2_REQUIRE_SECURE_CTRL=1 覆盖。",
+    "require_secure_ctrl": false
+  },
+
   "upload_dir": "",
   "file_roots": []
 }

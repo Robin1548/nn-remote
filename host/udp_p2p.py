@@ -13,6 +13,7 @@ import time
 from typing import Optional
 
 import numpy as np
+import nnp_secure
 import webrtc_stream
 
 MAGIC = b"NNP2"
@@ -21,6 +22,7 @@ PTYPE_PONG = 0x02
 PTYPE_PUNCH = 0x03
 PTYPE_CTRL = 0x10
 PTYPE_CTRL_ACK = 0x11
+PTYPE_CTRL_ENC = 0x15
 PTYPE_PLI = 0x12
 PTYPE_SERVER_EVENT = 0x13
 PTYPE_NACK = 0x14
@@ -339,10 +341,11 @@ class _PeerSession:
     __slots__ = (
         "sid", "sock", "addr", "last_seen", "stream_active", "want_h264",
         "need_kf", "is_lan", "min_rtt_ms", "cur_rtt_ms", "loss_permille",
-        "fec_recovered", "congested",
+        "fec_recovered", "congested", "ctrl_key", "ctrl_replay", "secure_required",
+        "ctrl_lock",
     )
 
-    def __init__(self, sid: bytes, sock: socket.socket, addr: tuple, now: float, stream_active: bool, want_h264: bool = False):
+    def __init__(self, sid: bytes, sock: socket.socket, addr: tuple, now: float, stream_active: bool, want_h264: bool = False, ctrl_key: bytes = b"", secure_required: bool = False):
         self.sid = sid
         self.sock = sock
         self.addr = addr
@@ -356,6 +359,10 @@ class _PeerSession:
         self.loss_permille = 0
         self.fec_recovered = 0
         self.congested = False
+        self.ctrl_key = ctrl_key
+        self.ctrl_replay = nnp_secure.ReplayWindow()
+        self.secure_required = bool(secure_required)
+        self.ctrl_lock = threading.Lock()
 
 
 class _PendingPunch:
@@ -376,6 +383,7 @@ class UdpP2PServer:
         self._auth_tag = b"\x00" * 8
         self._stun_host = ""
         self._stun_port = DEFAULT_STUN_PORT
+        self._require_secure_ctrl = False
 
         self._phys_sock: Optional[socket.socket] = None
         self._phys_ip: Optional[str] = None
@@ -439,7 +447,8 @@ class UdpP2PServer:
                 except Exception:
                     break
 
-    def start(self, token: str, stun_host: str = "", stun_port: int = DEFAULT_STUN_PORT) -> None:
+    def start(self, token: str, stun_host: str = "", stun_port: int = DEFAULT_STUN_PORT,
+              require_secure_ctrl: bool = False) -> None:
         with self._lock:
             if self._running:
                 return
@@ -447,6 +456,7 @@ class UdpP2PServer:
             self._auth_tag = hashlib.sha256(("nnp2:" + self._token).encode("utf-8")).digest()[:8]
             self._stun_host = stun_host
             self._stun_port = stun_port
+            self._require_secure_ctrl = bool(require_secure_ctrl)
             self._running = True
             self._init_sockets_locked()
 
@@ -771,6 +781,7 @@ class UdpP2PServer:
                 return
             stream_active = (flags & 0x01) != 0
             want_h264 = (flags & 0x02) != 0
+            secure_ctrl = (flags & 0x04) != 0
             qos_tuple = None
             if len(data) >= HELLO_STRUCT.size + HELLO_QOS_STRUCT.size:
                 qos_tuple = HELLO_QOS_STRUCT.unpack_from(data, HELLO_STRUCT.size)
@@ -783,8 +794,16 @@ class UdpP2PServer:
                 addr_ip = str(addr[0])
                 peer_is_lan = is_private_lan_ip(addr_ip)
                 if sess is None:
-                    sess = _PeerSession(sid, sock, addr, now, stream_active, want_h264=want_h264)
+                    ctrl_key = nnp_secure.derive_key(self._token, sid)
+                    sess = _PeerSession(
+                        sid, sock, addr, now, stream_active,
+                        want_h264=want_h264, ctrl_key=ctrl_key,
+                        secure_required=secure_ctrl,
+                    )
                     self._sessions[sid] = sess
+                    # 新会话不复用旧 sid 的 ACK 缓存，避免旧包被当成重复包只回 ACK。
+                    for old_key in [k for k in self._ctrl_dedup if k[0] == sid]:
+                        self._ctrl_dedup.pop(old_key, None)
                     became_active = stream_active
                 else:
                     was_active = sess.stream_active
@@ -797,6 +816,7 @@ class UdpP2PServer:
                     sess.last_seen = now
                     sess.stream_active = stream_active
                     sess.want_h264 = want_h264
+                    sess.secure_required = sess.secure_required or secure_ctrl
                     if (stream_active and not was_active) or (stream_active and want_h264 != was_h264):
                         sess.need_kf = True
                         became_active = True
@@ -866,7 +886,7 @@ class UdpP2PServer:
                     self._nack_rtx_sent += len(to_resend)
             return
 
-        if ptype == PTYPE_CTRL and len(data) >= CTRL_HDR_STRUCT.size:
+        if ptype in (PTYPE_CTRL, PTYPE_CTRL_ENC) and len(data) >= CTRL_HDR_STRUCT.size:
             _, _, need_ack, _, tag, ctrl_seq, sid = CTRL_HDR_STRUCT.unpack_from(data, 0)
             if tag != self._auth_tag:
                 return
@@ -876,25 +896,65 @@ class UdpP2PServer:
                     sess.sock = sock
                     sess.addr = addr
                     sess.last_seen = now
-            raw_json = data[CTRL_HDR_STRUCT.size :]
+            # 正常客户端必须先 HELLO。未知 sid 若放行，攻击者无需降级已建会话，
+            # 随便换一个新 sid 就能用公开的 auth tag 注入明文控制。
+            if sess is None:
+                return
+            if ptype == PTYPE_CTRL_ENC:
+                if not sess.ctrl_key:
+                    return
+                raw_json = nnp_secure.decrypt(
+                    sess.ctrl_key,
+                    ctrl_seq,
+                    data[: CTRL_HDR_STRUCT.size],
+                    data[CTRL_HDR_STRUCT.size :],
+                )
+                if raw_json is None:
+                    return
+            else:
+                raw_json = data[CTRL_HDR_STRUCT.size :]
+
             dedup_key = (sid, ctrl_seq)
-            if need_ack != 0:
-                cached_resp = None
-                with self._lock:
-                    cached_resp = self._ctrl_dedup.get(dedup_key)
-                if cached_resp is None:
+            with sess.ctrl_lock:
+                if ptype == PTYPE_CTRL_ENC:
+                    sess.secure_required = True
+                elif self._require_secure_ctrl or sess.secure_required:
+                    return
+                # 只有命中 _ctrl_dedup 的重复 need_ack 包才重发缓存 ACK；
+                # 被挤出 64 条缓存窗口的重复包直接丢弃，绝不重新执行。
+                if need_ack != 0:
+                    with self._lock:
+                        cached_resp = self._ctrl_dedup.get(dedup_key)
+                    if cached_resp is not None:
+                        ack = CTRL_ACK_STRUCT.pack(
+                            MAGIC, PTYPE_CTRL_ACK, 0, 0, ctrl_seq, sid
+                        ) + cached_resp
+                        try:
+                            sock.sendto(ack, addr)
+                        except Exception:
+                            pass
+                        return
+
+                # allow_duplicate=False：重复 seq 必须走上面的缓存分支；
+                # 缓存未命中时直接丢弃，避免重放执行非幂等控制。
+                if not sess.ctrl_replay.accept(ctrl_seq):
+                    return
+
+                if need_ack != 0:
                     cached_resp = self._exec_control_json(raw_json)
                     with self._lock:
                         self._ctrl_dedup[dedup_key] = cached_resp
                         while len(self._ctrl_dedup) > 64:
                             self._ctrl_dedup.popitem(last=False)
-                ack = CTRL_ACK_STRUCT.pack(MAGIC, PTYPE_CTRL_ACK, 0, 0, ctrl_seq, sid) + cached_resp
-                try:
-                    sock.sendto(ack, addr)
-                except Exception:
-                    pass
-            else:
-                self._exec_control_json(raw_json)
+                    ack = CTRL_ACK_STRUCT.pack(
+                        MAGIC, PTYPE_CTRL_ACK, 0, 0, ctrl_seq, sid
+                    ) + cached_resp
+                    try:
+                        sock.sendto(ack, addr)
+                    except Exception:
+                        pass
+                else:
+                    self._exec_control_json(raw_json)
             return
 
         if ptype == PTYPE_PLI and len(data) >= PLI_BYE_STRUCT.size:

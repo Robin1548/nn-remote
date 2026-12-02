@@ -53,6 +53,7 @@ RELAY_WS_URL = f"wss://{RELAY_HOST}:{RELAY_PORT}/nn/ws-host"
 RELAY_STREAM_WS_URL = f"wss://{RELAY_HOST}:{RELAY_PORT}/nn/ws-stream-host"
 STUN_HOST = CFG["stun"]["host"] or RELAY_HOST
 STUN_PORT = int(CFG["stun"]["port"])
+REQUIRE_SECURE_CTRL = bool((CFG.get("nnp2") or {}).get("require_secure_ctrl", False))
 HTTP_PORT = int(CFG["http_port"])
 HTTPS_PORT = int(CFG["https_port"])
 SUNSHINE_PORT = int((CFG.get("sunshine") or {}).get("port", 47984))
@@ -186,7 +187,8 @@ async def lifespan(app_inst: FastAPI):
     if _LIFESPAN_REFS == 1:
         _boost_host_process_priority()
         _MAIN_LOOP = asyncio.get_running_loop()
-        udp_p2p.p2p_server.start(API_TOKEN, STUN_HOST, STUN_PORT)
+        udp_p2p.p2p_server.start(API_TOKEN, STUN_HOST, STUN_PORT,
+                                 require_secure_ctrl=REQUIRE_SECURE_CTRL)
         print("[nn] 配对码（在手机 App「我的 → 设置」的密钥框里粘贴，含访问令牌，勿外传）：\n"
               + nn_config.pair_code(API_TOKEN), flush=True)
         win_ime_watch.ime_watcher.configure(

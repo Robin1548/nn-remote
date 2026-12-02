@@ -1911,6 +1911,7 @@ public class StreamActivity extends AppCompatActivity implements SurfaceHolder.C
         int initFps = Math.max(10, Math.min(144, cfg.streamFps));
 
         frameEngine.setTargetBitrateKbps(cfg.streamBitrateKbps);
+        frameEngine.setSecureControl(cfg.requireSecureCtrl);
         frameEngine.start(agentBaseUrl, relayBase, cfg.agentToken, activeDisplayIndex, initMaxW, initQual, initFps,
                 new NativeFrameStreamEngine.Listener() {
                     @Override public void onFrame(Bitmap bmp, int srcW, int srcH, int seq, String cursorShape) {
