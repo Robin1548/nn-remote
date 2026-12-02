@@ -16,8 +16,9 @@ import json
 import os
 import secrets
 import socket
+import ssl
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 HOST_DIR = Path(__file__).resolve().parent
 REPO_DIR = HOST_DIR.parent
@@ -29,7 +30,8 @@ DEFAULTS: dict[str, Any] = {
     "data_dir": "data",
     "web_dir": str(REPO_DIR / "web"),
     # 自建中继（relay/relay_server.py）。留空 = 不连中继，只能局域网直连。
-    "relay": {"host": "", "port": 34433, "insecure_tls": True},
+    # insecure_tls: false=使用系统 CA 校验（推荐域名证书），true=跳过校验，None=配置了 ca_file 时自动开启校验。
+    "relay": {"host": "", "port": 34433, "insecure_tls": None, "ca_file": ""},
     # STUN：用于 P2P 打洞探测公网地址。留空则跳过（局域网仍可直连）。
     "stun": {"host": "", "port": 3478},
     # 网页端 WebRTC 用的 TURN（可选）
@@ -40,6 +42,10 @@ DEFAULTS: dict[str, Any] = {
     "sunshine": {"enabled": False, "port": 47984, "state_file": ""},
 }
 
+def _parse_bool(val: str) -> bool:
+    return val.strip().lower() in ("1", "true", "yes", "on")
+
+
 _ENV_MAP = {
     "NN_HTTP_PORT": ("http_port", int),
     "NN_HTTPS_PORT": ("https_port", int),
@@ -47,6 +53,8 @@ _ENV_MAP = {
     "NN_WEB_DIR": ("web_dir", str),
     "NN_RELAY_HOST": ("relay.host", str),
     "NN_RELAY_PORT": ("relay.port", int),
+    "NN_RELAY_INSECURE_TLS": ("relay.insecure_tls", _parse_bool),
+    "NN_RELAY_CA_FILE": ("relay.ca_file", str),
     "NN_STUN_HOST": ("stun.host", str),
     "NN_STUN_PORT": ("stun.port", int),
 }
@@ -178,6 +186,40 @@ def local_ipv4s() -> list[str]:
 def relay_base_url() -> str:
     r = CONFIG["relay"]
     return f"https://{r['host']}:{r['port']}/nn" if r.get("host") else ""
+
+
+def build_relay_ssl_context(relay_cfg: Optional[dict] = None) -> tuple[ssl.SSLContext, bool]:
+    """Build TLS context for outbound relay WebSocket connections.
+
+    Returns (ssl_context, verified):
+      - insecure_tls is False -> verify using ca_file (if provided) or system CAs.
+      - insecure_tls is None and ca_file is provided -> verify using ca_file.
+      - otherwise -> disable verification for legacy self-signed IP setups.
+    """
+    cfg = relay_cfg if relay_cfg is not None else CONFIG["relay"]
+    ca_file_raw = str(cfg.get("ca_file") or "").strip()
+    insecure_opt = cfg.get("insecure_tls", None)
+    if insecure_opt is False:
+        verify = True
+    elif insecure_opt is True:
+        verify = False
+    else:
+        verify = bool(ca_file_raw)
+
+    if verify:
+        if ca_file_raw:
+            ca_path = Path(ca_file_raw)
+            if not ca_path.is_absolute():
+                ca_path = HOST_DIR / ca_path
+            if not ca_path.exists():
+                raise FileNotFoundError(f"Relay CA certificate not found: {ca_path}")
+            return ssl.create_default_context(cafile=str(ca_path)), True
+        return ssl.create_default_context(), True
+
+    ssl_ctx = ssl.create_default_context()
+    ssl_ctx.check_hostname = False
+    ssl_ctx.verify_mode = ssl.CERT_NONE
+    return ssl_ctx, False
 
 
 def pair_code(token: str) -> str:

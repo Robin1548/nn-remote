@@ -6,9 +6,10 @@
   "data_dir": "data",
 
   "relay": {
-    "_说明": "自建中继（relay/relay_server.py）的地址。留空 = 只支持局域网直连。",
+    "_说明": "自建中继（relay/relay_server.py）的地址。留空 = 只支持局域网直连。使用域名证书时建议设 insecure_tls 为 false；使用自签证书时可将中继公钥 relay.crt 填到 ca_file 开启证书校验。",
     "host": "",
-    "port": 34433
+    "port": 34433,
+    "ca_file": ""
   },
 
   "stun": {
