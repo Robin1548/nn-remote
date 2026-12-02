@@ -677,7 +677,7 @@ def api_p2p_offer(payload: dict):
 @app.websocket("/ws/control")
 @app.websocket("/nn/ws-control")
 async def ws_control(websocket: WebSocket, token: Optional[str] = Query(default=None)):
-    if not _is_valid_token(token):
+    if not _is_valid_token(websocket.headers.get("x-nn-token") or token):
         await websocket.close(code=4401)
         return
     await websocket.accept()
@@ -713,7 +713,7 @@ async def ws_stream(
     quality: int = Query(default=70),
     fps: int = Query(default=60),
 ):
-    if not _is_valid_token(token):
+    if not _is_valid_token(websocket.headers.get("x-nn-token") or token):
         await websocket.close(code=4401)
         return
     await websocket.accept()

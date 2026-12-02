@@ -29,3 +29,15 @@ __pycache__/
 # ---- 系统 ----
 .DS_Store
 Thumbs.db
+
+# ---- 开鸿：本机构建与签名 ----
+/ohos/local.properties
+/ohos/.hvigor/
+/ohos/.idea/
+/ohos/node_modules/
+/ohos/**/oh_modules/
+/ohos/**/.cxx/
+/ohos/**/build/
+*.hap
+*.p12
+*.p7b

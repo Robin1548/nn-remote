@@ -4,25 +4,28 @@
 
 # nn 远程
 
-**用手机远程控制 Windows 电脑：低延迟、高画质、可自建、不依赖任何商业服务器。**
+**从 Android 或开鸿远程控制 Windows 电脑：低延迟、高画质、可自建、不依赖任何商业服务器。**
 
-[English](#english) · [快速开始](#快速开始) · [架构](docs/architecture.md) · [自建中继](docs/relay.md)
+[English](#english) · [快速开始](#快速开始) · [开鸿端](ohos/README.md) · [架构](docs/architecture.md) · [自建中继](docs/relay.md)
 
 </div>
 
 ---
 
-nn 远程由三部分组成：
+nn 远程包含以下组件：
 
 | 组件 | 目录 | 运行在 | 作用 |
 |---|---|---|---|
 | 主机端 | [`host/`](host) | 被控的 Windows 电脑 | 采集屏幕（DXGI）、NVENC/x264 硬件编码、UDP P2P 传输、注入键鼠 |
 | 安卓端 | [`android/`](android) | 手机 / 平板 | 硬件解码显示、手势与虚拟鼠标、键盘、文件传输 |
+| 开鸿端 | [`ohos/`](ohos) | 开鸿 / OpenHarmony | UDP P2P 优先、原生 H.264 解码、远程屏幕与键鼠 |
 | 中继（可选） | [`relay/`](relay) | 一台有公网 IP 的服务器 | 不在同一局域网时转发信令和画面，并协助 P2P 打洞 |
 
 另附一个网页端 [`web/`](web)（PWA），由主机端直接提供，浏览器打开即可用。
 
 ## 特性
+
+以下为项目总体能力；开鸿端首版支持范围见 [开鸿说明](ohos/README.md)。
 
 - **低延迟串流**：DXGI 桌面复制 + NVENC 超低延迟编码，自研 UDP 传输（XOR-FEC 前向纠错 + 单包 NACK 重传 + 带宽估计），局域网实测 1440P 55–60 FPS、端到端约 20 ms。
 - **画质自适应**：按手机选的画质档位传目标码率，网络变差时自动降到半分辨率，恢复后再升回（带迟滞，不会来回跳）。
@@ -51,15 +54,17 @@ cd nn-remote
 
 Windows 防火墙需要放行 TCP 48080/48443 和 UDP 48081–48083（首次运行时系统会弹窗询问）。
 
-### 2. 手机端
+### 2. 客户端
 
-从 [Releases](../../releases) 下载 APK，或者[自己构建](#构建安卓端)。
+**Android**：从 [Releases](../../releases) 下载 APK，或者[自己构建](#构建安卓端)。
 
 打开 App → **我的 → 设置**，把配对码粘贴到"连接密钥"框里，点保存。手机和电脑在同一局域网时，电脑会出现在首页"可控设备"里，点进去即可远控。
 
+**开鸿 / OpenHarmony**：按 [构建说明](ohos/README.md) 生成 HAP。打开后粘贴同一个 `nn1:` 配对码，可以选择保存配对。
+
 ### 3. 外网访问（可选）
 
-不在同一局域网时，需要一台有公网 IP 的服务器运行中继，详见 [docs/relay.md](docs/relay.md)。配置好后在电脑端 `host/config.json` 里填上中继地址，重新获取配对码，再到手机上粘贴一次。
+不在同一局域网时，需要一台有公网 IP 的服务器运行中继，详见 [docs/relay.md](docs/relay.md)。配置好后在电脑端 `host/config.json` 里填上中继地址，重新获取配对码，再到客户端上粘贴一次。
 
 ## 构建安卓端
 
@@ -95,7 +100,7 @@ cd android
 
 ## English
 
-**nn-remote** lets you control a Windows PC from an Android phone with low latency. It is fully self-hostable and talks to no commercial servers.
+**nn-remote** lets you control a Windows PC from Android or [OpenHarmony](ohos/README.md). It is fully self-hostable and talks to no commercial servers.
 
 - `host/`: Windows agent (Python). It handles DXGI capture, NVENC/x264 encoding, a custom UDP transport (XOR-FEC + NACK + BWE), and input injection.
 - `android/`: Android client. It provides hardware decoding, touch/pointer modes, a virtual mouse, a keyboard, and file transfer.
