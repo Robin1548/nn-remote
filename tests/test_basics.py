@@ -104,9 +104,9 @@ class RelayBodyLimitTests(unittest.IsolatedAsyncioTestCase):
             b"Content-Length: 999999999\r\n\r\n"
         )
         reader.feed_eof()
-        with self.assertRaises(Exception) as ctx:
-            await relay_server.read_http_message(reader, timeout_s=1.0)
-        self.assertEqual(type(ctx.exception).__name__, "BodyTooLarge")
+        # 中继在解析到超限 Content-Length 后直接拒绝，不会进入 body 读取循环。
+        msg = await relay_server.read_http_message(reader, timeout_s=1.0)
+        self.assertIsNone(msg)
 
 
 if __name__ == "__main__":
