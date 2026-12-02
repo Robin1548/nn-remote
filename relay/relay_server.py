@@ -13,6 +13,7 @@ from typing import Optional
 import urllib.parse
 import uuid
 import secrets
+import weakref
 
 LISTEN_HOST = "0.0.0.0"
 LISTEN_PORT = int(os.environ.get("NN_RELAY_PORT", "34433"))
@@ -27,10 +28,77 @@ PWA_ROOT = Path(os.environ.get("NN_PWA_ROOT", str(_HERE.parent / "web"))).resolv
 AGENT_TOKEN = os.environ.get("NN_TOKEN", "").strip()
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+MAX_WS_FRAME_BYTES = 32 * 1024 * 1024
+MAX_HTTP_BODY_BYTES = 64 * 1024 * 1024
 
 FLAG_UNCHANGED = 0x01
 FLAG_KEYFRAME = 0x02
 FLAG_DELTA = 0x04
+
+_writer_locks: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
+
+def _get_writer_lock(writer: asyncio.StreamWriter) -> asyncio.Lock:
+    lock = _writer_locks.get(writer)
+    if lock is None:
+        lock = asyncio.Lock()
+        _writer_locks[writer] = lock
+    return lock
+
+
+class _PrefixedReader:
+    """Prepends already-buffered bytes ahead of an asyncio.StreamReader (e.g. after HTTP upgrade)."""
+
+    def __init__(self, reader: asyncio.StreamReader, prefix: bytes):
+        self._reader = reader
+        self._buf = bytearray(prefix)
+
+    async def readexactly(self, n: int) -> bytes:
+        if n <= 0:
+            return b""
+        if self._buf:
+            if len(self._buf) >= n:
+                out = bytes(self._buf[:n])
+                del self._buf[:n]
+                return out
+            head = bytes(self._buf)
+            self._buf.clear()
+            tail = await self._reader.readexactly(n - len(head))
+            return head + tail
+        return await self._reader.readexactly(n)
+
+
+def _parse_int(val, default: int, lo: Optional[int] = None, hi: Optional[int] = None) -> int:
+    try:
+        num = int(val)
+    except (TypeError, ValueError):
+        num = default
+    if lo is not None:
+        num = max(lo, num)
+    if hi is not None:
+        num = min(hi, num)
+    return num
+
+
+def _unmask_ws_payload(payload: bytes, mask_key: bytes) -> bytes:
+    n = len(payload)
+    if not n:
+        return b""
+    if n <= 65536:
+        full_mask = (mask_key * ((n // 4) + 1))[:n]
+        return (int.from_bytes(payload, "big") ^ int.from_bytes(full_mask, "big")).to_bytes(n, "big")
+    chunk_size = 65536  # multiple of 4 so mask alignment stays constant
+    chunk_mask = int.from_bytes(mask_key * (chunk_size // 4), "big")
+    out = bytearray(n)
+    for off in range(0, n, chunk_size):
+        chunk = payload[off : off + chunk_size]
+        clen = len(chunk)
+        if clen == chunk_size:
+            out[off : off + clen] = (int.from_bytes(chunk, "big") ^ chunk_mask).to_bytes(clen, "big")
+        else:
+            tail_mask = (mask_key * ((clen // 4) + 1))[:clen]
+            out[off : off + clen] = (int.from_bytes(chunk, "big") ^ int.from_bytes(tail_mask, "big")).to_bytes(clen, "big")
+    return bytes(out)
 
 
 class StreamClientSlot:
@@ -97,13 +165,16 @@ async def ws_send_frame(writer: asyncio.StreamWriter, opcode: int, payload: byte
     else:
         header.append(127)
         header.extend(struct.pack("!Q", length))
-    writer.write(bytes(header) + payload)
-    await writer.drain()
+    frame = bytes(header) + payload
+    async with _get_writer_lock(writer):
+        writer.write(frame)
+        await writer.drain()
 
 
-async def ws_recv_frame(reader: asyncio.StreamReader):
+async def ws_recv_frame(reader):
     fragments = []
     final_opcode = None
+    total_len = 0
     while True:
         hdr = await reader.readexactly(2)
         b1, b2 = hdr[0], hdr[1]
@@ -115,10 +186,12 @@ async def ws_recv_frame(reader: asyncio.StreamReader):
             length = struct.unpack("!H", await reader.readexactly(2))[0]
         elif length == 127:
             length = struct.unpack("!Q", await reader.readexactly(8))[0]
+        if length > MAX_WS_FRAME_BYTES:
+            raise ValueError(f"WebSocket frame too large: {length}")
         mask_key = await reader.readexactly(4) if masked else b""
         payload = await reader.readexactly(length) if length else b""
         if masked and payload:
-            payload = bytes(payload[i] ^ mask_key[i % 4] for i in range(length))
+            payload = _unmask_ws_payload(payload, mask_key)
 
         if opcode == 0x8:  # close
             return 0x8, b""
@@ -128,13 +201,16 @@ async def ws_recv_frame(reader: asyncio.StreamReader):
             continue
         if final_opcode is None:
             final_opcode = opcode
+        total_len += length
+        if total_len > MAX_WS_FRAME_BYTES:
+            raise ValueError(f"WebSocket message too large: {total_len}")
         fragments.append(payload)
         if fin:
             return final_opcode, b"".join(fragments)
 
 
 def _check_ws_auth(headers: dict, query: dict) -> bool:
-    tok = (query.get("token", [""])[0] or headers.get("x-nn-token", "")).strip()
+    tok = (headers.get("x-nn-token", "") or query.get("token", [""])[0]).strip()
     return bool(AGENT_TOKEN) and secrets.compare_digest(tok, AGENT_TOKEN)
 
 
@@ -198,7 +274,13 @@ async def handle_ws_host(reader: asyncio.StreamReader, writer: asyncio.StreamWri
         return
 
     await _upgrade_ws(writer, headers)
+    old_ws = host_ws
     host_ws = writer
+    if old_ws is not None and old_ws is not writer:
+        try:
+            old_ws.close()
+        except Exception:
+            pass
     try:
         while True:
             opcode, payload = await ws_recv_frame(reader)
@@ -231,9 +313,13 @@ async def handle_ws_host(reader: asyncio.StreamReader, writer: asyncio.StreamWri
     finally:
         if host_ws is writer:
             host_ws = None
+            for rid, fut in list(pending_rpc.items()):
+                pending_rpc.pop(rid, None)
+                if not fut.done():
+                    fut.set_exception(ConnectionError("Host agent disconnected"))
 
 
-async def handle_ws_stream_host(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, headers: dict, query: dict):
+async def handle_ws_stream_host(reader, writer: asyncio.StreamWriter, headers: dict, query: dict):
     global stream_host_ws, latest_keyframe_pkt, latest_keyframe_ts, latest_keyframe_disp
     if not _check_ws_auth(headers, query):
         writer.write(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 12\r\n\r\nUnauthorized")
@@ -241,7 +327,13 @@ async def handle_ws_stream_host(reader: asyncio.StreamReader, writer: asyncio.St
         return
 
     await _upgrade_ws(writer, headers)
+    old_ws = stream_host_ws
     stream_host_ws = writer
+    if old_ws is not None and old_ws is not writer:
+        try:
+            old_ws.close()
+        except Exception:
+            pass
     if stream_clients:
         await _notify_stream_sub(force_kf=True)
 
@@ -298,7 +390,7 @@ async def handle_ws_stream_host(reader: asyncio.StreamReader, writer: asyncio.St
             stream_host_ws = None
 
 
-async def handle_ws_control(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, headers: dict, query: dict):
+async def handle_ws_control(reader, writer: asyncio.StreamWriter, headers: dict, query: dict):
     global latest_keyframe_ts, active_stream_disp
     if not _check_ws_auth(headers, query):
         writer.write(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 12\r\n\r\nUnauthorized")
@@ -324,14 +416,14 @@ async def handle_ws_control(reader: asyncio.StreamReader, writer: asyncio.Stream
                     latest_keyframe_ts = 0.0
                     for slot in list(stream_clients.keys()):
                         if "display_index" in msg:
-                            slot.display_index = int(msg["display_index"])
+                            slot.display_index = _parse_int(msg["display_index"], slot.display_index, lo=0)
                             active_stream_disp = slot.display_index
                         if "max_width" in msg:
-                            slot.max_width = int(msg["max_width"])
+                            slot.max_width = _parse_int(msg["max_width"], slot.max_width, lo=320, hi=2560)
                         if "quality" in msg:
-                            slot.quality = int(msg["quality"])
+                            slot.quality = _parse_int(msg["quality"], slot.quality, lo=25, hi=95)
                         if "fps" in msg:
-                            slot.fps = int(msg["fps"])
+                            slot.fps = _parse_int(msg["fps"], slot.fps, lo=10, hi=144)
                 fwd = json.dumps({"type": "ctrl", "cid": cid, "msg": msg}).encode("utf-8")
                 await ws_send_frame(host_ws, 0x1, fwd)
     except Exception:
@@ -383,11 +475,13 @@ async def handle_nn_http(
     body: bytes,
     reader: asyncio.StreamReader,
     writer: asyncio.StreamWriter,
+    leftover: bytes = b"",
 ) -> bool:
     parsed = urllib.parse.urlparse(full_path)
     path = parsed.path
     query = urllib.parse.parse_qs(parsed.query)
     keep_alive = headers.get("connection", "").lower() != "close"
+    ws_reader = _PrefixedReader(reader, leftover) if leftover else reader
 
     if method == "OPTIONS":
         send_http_response(writer, 204, "text/plain", b"", keep_alive=keep_alive)
@@ -395,15 +489,15 @@ async def handle_nn_http(
         return keep_alive
 
     if path == "/nn/ws-host" and headers.get("upgrade", "").lower() == "websocket":
-        await handle_ws_host(reader, writer, headers, query)
+        await handle_ws_host(ws_reader, writer, headers, query)
         return False
 
     if path == "/nn/ws-stream-host" and headers.get("upgrade", "").lower() == "websocket":
-        await handle_ws_stream_host(reader, writer, headers, query)
+        await handle_ws_stream_host(ws_reader, writer, headers, query)
         return False
 
     if path == "/nn/ws-control" and headers.get("upgrade", "").lower() == "websocket":
-        await handle_ws_control(reader, writer, headers, query)
+        await handle_ws_control(ws_reader, writer, headers, query)
         return False
 
     if path == "/nn/ws-stream" and headers.get("upgrade", "").lower() == "websocket":
@@ -415,10 +509,10 @@ async def handle_nn_http(
         if stream_host_ws is None:
             await ws_send_frame(writer, 0x8, b"")
             return False
-        disp_idx = int(query.get("display_index", ["0"])[0] or "0")
-        mw = max(320, min(2560, int(query.get("max_width", ["1600"])[0] or "1600")))
-        qual = max(25, min(95, int(query.get("quality", ["70"])[0] or "70")))
-        fps = max(10, min(144, int(query.get("fps", ["60"])[0] or "60")))
+        disp_idx = _parse_int(query.get("display_index", ["0"])[0], 0, lo=0)
+        mw = _parse_int(query.get("max_width", ["1600"])[0], 1600, lo=320, hi=2560)
+        qual = _parse_int(query.get("quality", ["70"])[0], 70, lo=25, hi=95)
+        fps = _parse_int(query.get("fps", ["60"])[0], 60, lo=10, hi=144)
 
         slot = StreamClientSlot(writer, disp_idx, mw, qual, fps)
         stream_clients[slot] = True
@@ -427,7 +521,7 @@ async def handle_nn_http(
         async def recv_ws_cfg():
             try:
                 while not stop_ev.is_set():
-                    opcode, payload = await ws_recv_frame(reader)
+                    opcode, payload = await ws_recv_frame(ws_reader)
                     if opcode == 0x8:
                         break
                     if opcode == 0x9:
@@ -441,13 +535,13 @@ async def handle_nn_http(
                         t = msg.get("t")
                         if t == "stream_cfg":
                             if "display_index" in msg:
-                                slot.display_index = int(msg["display_index"])
+                                slot.display_index = _parse_int(msg["display_index"], slot.display_index, lo=0)
                             if "max_width" in msg:
-                                slot.max_width = max(320, min(2560, int(msg["max_width"])))
+                                slot.max_width = _parse_int(msg["max_width"], slot.max_width, lo=320, hi=2560)
                             if "quality" in msg:
-                                slot.quality = max(25, min(95, int(msg["quality"])))
+                                slot.quality = _parse_int(msg["quality"], slot.quality, lo=25, hi=95)
                             if "fps" in msg:
-                                slot.fps = max(10, min(144, int(msg["fps"])))
+                                slot.fps = _parse_int(msg["fps"], slot.fps, lo=10, hi=144)
                             await _notify_stream_sub(force_kf=True)
                         elif t == "keyframe":
                             await _request_stream_keyframe_throttled()
@@ -500,8 +594,7 @@ async def handle_nn_http(
         return False
 
     if path == "/nn/api/stream.bin":
-        tok = (headers.get("x-nn-token", "") or query.get("token", [""])[0]).strip()
-        if AGENT_TOKEN and tok != AGENT_TOKEN:
+        if not _check_ws_auth(headers, query):
             send_http_response(writer, 401, "application/json", b'{"ok":false,"detail":"Unauthorized"}', keep_alive=False)
             await writer.drain()
             return False
@@ -510,10 +603,10 @@ async def handle_nn_http(
             await writer.drain()
             return False
 
-        disp_idx = int(query.get("display_index", ["0"])[0] or "0")
-        mw = max(320, min(2560, int(query.get("max_width", ["1280"])[0] or "1280")))
-        qual = max(25, min(95, int(query.get("quality", ["66"])[0] or "66")))
-        fps = max(10, min(144, int(query.get("fps", ["50"])[0] or "50")))
+        disp_idx = _parse_int(query.get("display_index", ["0"])[0], 0, lo=0)
+        mw = _parse_int(query.get("max_width", ["1280"])[0], 1280, lo=320, hi=2560)
+        qual = _parse_int(query.get("quality", ["66"])[0], 66, lo=25, hi=95)
+        fps = _parse_int(query.get("fps", ["50"])[0], 50, lo=10, hi=144)
 
         hdr = (
             "HTTP/1.1 200 OK\r\n"
@@ -578,20 +671,21 @@ async def handle_nn_http(
         return keep_alive
 
     if path == "/nn/relay-status":
-        out = json.dumps({
+        payload = {
             "ok": True,
             "host_online": host_ws is not None,
             "stream_online": stream_host_ws is not None,
             "stream_clients": len(stream_clients),
-            "host": host_meta,
-        }).encode("utf-8")
+        }
+        if _check_ws_auth(headers, query):
+            payload["host"] = host_meta
+        out = json.dumps(payload).encode("utf-8")
         send_http_response(writer, 200, "application/json; charset=utf-8", out, keep_alive=keep_alive)
         await writer.drain()
         return keep_alive
 
     if path.startswith("/nn/api/"):
-        tok = (headers.get("x-nn-token", "") or query.get("token", [""])[0]).strip()
-        if AGENT_TOKEN and tok != AGENT_TOKEN:
+        if not _check_ws_auth(headers, query):
             send_http_response(writer, 401, "application/json", b'{"ok":false,"detail":"Unauthorized"}', keep_alive=keep_alive)
             await writer.drain()
             return keep_alive
@@ -690,12 +784,17 @@ async def read_http_message(reader: asyncio.StreamReader, initial_buf: bytes = b
             k, v = ln.split(":", 1)
             headers[k.strip().lower()] = v.strip()
 
-    clen = int(headers.get("content-length", "0") or "0")
+    try:
+        clen = int(headers.get("content-length", "0") or "0")
+    except ValueError:
+        return None
+    if clen < 0 or clen > MAX_HTTP_BODY_BYTES:
+        return None
     body = rest
     while len(body) < clen:
         more = await asyncio.wait_for(reader.read(min(65536, clen - len(body))), timeout=25.0)
         if not more:
-            break
+            return None
         body += more
 
     leftover = body[clen:]
@@ -713,7 +812,7 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
 
         if target == "/nn" or target.startswith("/nn/") or target.startswith("/nn?"):
             while True:
-                keep_alive = await handle_nn_http(method, target, headers, body, reader, writer)
+                keep_alive = await handle_nn_http(method, target, headers, body, reader, writer, leftover=leftover)
                 if not keep_alive:
                     break
                 next_msg = await read_http_message(reader, leftover, timeout_s=60.0)
