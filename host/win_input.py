@@ -149,6 +149,9 @@ VK_MAP = {
     "VOL_MUTE": 0xAD, "MUTE": 0xAD,
     "VOL_DOWN": 0xAE, "VOLUME_DOWN": 0xAE,
     "VOL_UP": 0xAF, "VOLUME_UP": 0xAF,
+    "NUMLOCK": 0x90, "NUM_LOCK": 0x90,
+    "SCROLLLOCK": 0x91, "SCROLL_LOCK": 0x91,
+    "SNAPSHOT": 0x2C, "SYSRQ": 0x2C, "BREAK": 0x13,
     "MEDIA_NEXT": 0xB0, "MEDIA_PREV": 0xB1, "MEDIA_PLAY": 0xB3,
     "SEMICOLON": 0xBA, "EQUALS": 0xBB, "COMMA": 0xBC, "MINUS": 0xBD,
     "PERIOD": 0xBE, "SLASH": 0xBF, "GRAVE": 0xC0,
@@ -184,6 +187,29 @@ for _idx in range(29, 55):  # KEYCODE_A(29)..KEYCODE_Z(54)
     ANDROID_KEYCODE_TO_VK[_idx] = ord("A") + (_idx - 29)
 for _idx in range(131, 143):  # KEYCODE_F1(131)..KEYCODE_F12(142)
     ANDROID_KEYCODE_TO_VK[_idx] = 0x70 + (_idx - 131)
+
+# 完整电脑键盘（符号/Fn/小键盘）用到的 Android KeyEvent 常量。
+ANDROID_KEYCODE_TO_VK.update({
+    57: 0x12,   # KEYCODE_ALT_LEFT -> VK_MENU
+    58: 0x12,   # KEYCODE_ALT_RIGHT
+    59: 0x10,   # KEYCODE_SHIFT_LEFT -> VK_SHIFT
+    60: 0x10,   # KEYCODE_SHIFT_RIGHT
+    82: 0x5D,   # KEYCODE_MENU -> VK_APPS
+    116: 0x91,  # KEYCODE_SCROLL_LOCK
+    120: 0x2C,  # KEYCODE_SYSRQ -> VK_SNAPSHOT
+    121: 0x13,  # KEYCODE_BREAK -> VK_PAUSE
+    143: 0x90,  # KEYCODE_NUM_LOCK
+    144: 0x60, 145: 0x61, 146: 0x62, 147: 0x63, 148: 0x64,
+    149: 0x65, 150: 0x66, 151: 0x67, 152: 0x68, 153: 0x69,
+    154: 0x6F,  # NUMPAD_DIVIDE
+    155: 0x6A,  # NUMPAD_MULTIPLY
+    156: 0x6D,  # NUMPAD_SUBTRACT
+    157: 0x6B,  # NUMPAD_ADD
+    158: 0x6E,  # NUMPAD_DOT
+    159: 0x6C,  # NUMPAD_COMMA -> VK_SEPARATOR
+    160: 0x0D,  # NUMPAD_ENTER
+    161: 0x92,  # NUMPAD_EQUALS -> VK_OEM_NEC_EQUAL
+})
 
 
 def _send_inputs(items: list[INPUT]) -> int:

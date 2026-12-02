@@ -119,13 +119,55 @@ def _make_placeholder_image(
     return img
 
 
+_MONITOR_ORDER_LOCK = threading.Lock()
+_MONITOR_ORDER_CACHE: dict[tuple[int, int, int, int], int] = {}
+_MONITOR_ORDER_TS = 0.0
+_MONITOR_ORDER_TTL = 2.0
+
+
+def _display_order_map() -> dict[tuple[int, int, int, int], int]:
+    """Map (left, top, width, height) to the canonical display index from win_display."""
+    global _MONITOR_ORDER_CACHE, _MONITOR_ORDER_TS
+    now = time.monotonic()
+    with _MONITOR_ORDER_LOCK:
+        if now - _MONITOR_ORDER_TS < _MONITOR_ORDER_TTL:
+            return dict(_MONITOR_ORDER_CACHE)
+    try:
+        displays = win_display.list_displays()
+    except Exception:
+        displays = []
+    mapping = {
+        (int(d["x"]), int(d["y"]), int(d["width"]), int(d["height"])): int(d["index"])
+        for d in displays
+    }
+    with _MONITOR_ORDER_LOCK:
+        _MONITOR_ORDER_CACHE = mapping
+        _MONITOR_ORDER_TS = now
+    return dict(mapping)
+
+
 def _ordered_monitors(sct: mss.mss) -> list[dict]:
-    """Return physical monitors ordered with the primary display first (index 0)."""
+    """Return physical monitors in the same index order as win_display.list_displays().
+
+    mss 的 monitor 顺序和 API/DXGI 的 display index 并不保证一致，这里按屏幕矩形
+    映射到 canonical display index，避免“看的是 A 屏、鼠标注入到 B 屏”。
+    """
     mons = sct.monitors[1:] if len(sct.monitors) > 1 else sct.monitors
-    primary = [m for m in mons if m.get("is_primary")]
-    others = [m for m in mons if not m.get("is_primary")]
-    ordered = primary + others
-    return ordered if ordered else sct.monitors
+    if not mons:
+        return sct.monitors
+    order = _display_order_map()
+
+    def key(m: dict) -> tuple[int, int, int]:
+        rect = (
+            int(m.get("left", 0)),
+            int(m.get("top", 0)),
+            int(m.get("width", 0)),
+            int(m.get("height", 0)),
+        )
+        idx = order.get(rect)
+        return (idx if idx is not None else 10 ** 9, rect[1], rect[0])
+
+    return sorted(mons, key=key)
 
 
 class DesktopCaptureState:
@@ -1657,6 +1699,9 @@ class WebRTCSessionManager:
     @staticmethod
     def _current_cursor_shape() -> str:
         return get_cursor_shape()
+
+    def get_display_rect(self, display_index: Optional[int] = None) -> Optional[tuple[int, int, int, int]]:
+        return self._get_display_rect(display_index)
 
     def _get_display_rect(self, display_index: Optional[int]) -> Optional[tuple[int, int, int, int]]:
         if display_index is None:

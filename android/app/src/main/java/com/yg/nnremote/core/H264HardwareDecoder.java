@@ -256,27 +256,41 @@ public class H264HardwareDecoder {
                 if (inIdx < 0) {
                     inIdx = mc.dequeueInputBuffer(8_000);
                 }
-                if (inIdx >= 0) {
-                    ByteBuffer inBuf = mc.getInputBuffer(inIdx);
-                    if (inBuf != null) {
-                        inBuf.clear();
-                        int writeLen = Math.min(payloadLen, inBuf.remaining());
-                        inBuf.put(payloadBuf, payloadOff, writeLen);
-                        ptsUs += 16_666L;
-                        long curPts = ptsUs;
-                        FrameMeta meta = new FrameMeta(
-                                System.nanoTime(), f.origW, f.origH, f.frameW, f.frameH, f.cursorShape
-                        );
-                        fallbackMeta = meta;
-                        ptsMetaMap.put(curPts, meta);
-                        if (ptsMetaMap.size() > 64) {
-                            ptsMetaMap.clear();
-                            ptsMetaMap.put(curPts, meta);
-                        }
-                        int flags = f.isKeyframe ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0;
-                        mc.queueInputBuffer(inIdx, 0, writeLen, curPts, flags);
-                    }
+                if (inIdx < 0) {
+                    // 丢帧会破坏参考帧链，必须请求 IDR 并从关键帧恢复。
+                    awaitingIdr = true;
+                    requestKeyframeThrottled();
+                    continue;
                 }
+                ByteBuffer inBuf = mc.getInputBuffer(inIdx);
+                if (inBuf == null) {
+                    releaseCodecQuiet();
+                    awaitingIdr = true;
+                    requestKeyframeThrottled();
+                    continue;
+                }
+                inBuf.clear();
+                if (payloadLen > inBuf.remaining()) {
+                    // 输入缓冲区不足时宁可重置解码器，也不要截断 NAL 产生花屏。
+                    releaseCodecQuiet();
+                    awaitingIdr = true;
+                    requestKeyframeThrottled();
+                    continue;
+                }
+                inBuf.put(payloadBuf, payloadOff, payloadLen);
+                ptsUs += 16_666L;
+                long curPts = ptsUs;
+                FrameMeta meta = new FrameMeta(
+                        System.nanoTime(), f.origW, f.origH, f.frameW, f.frameH, f.cursorShape
+                );
+                fallbackMeta = meta;
+                ptsMetaMap.put(curPts, meta);
+                if (ptsMetaMap.size() > 64) {
+                    ptsMetaMap.clear();
+                    ptsMetaMap.put(curPts, meta);
+                }
+                int flags = f.isKeyframe ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0;
+                mc.queueInputBuffer(inIdx, 0, payloadLen, curPts, flags);
             } catch (InterruptedException ignored) {
             } catch (Throwable t) {
                 Log.w(TAG, "Input decode error, resetting codec: " + t.getMessage());

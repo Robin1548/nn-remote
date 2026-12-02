@@ -555,7 +555,8 @@ public class NnKeyboardView extends LinearLayout {
 
                     final int finalKc = kc;
                     final String finalDisp = disp;
-                    keyBtn.setOnClickListener(v -> handleJsonKeyClick(finalKc, finalDisp, keyBtn));
+                    final boolean finalForceShift = item.optBoolean("forceShift", false);
+                    keyBtn.setOnClickListener(v -> handleJsonKeyClick(finalKc, finalDisp, keyBtn, finalForceShift));
                     rowView.addView(keyBtn);
                 }
                 fullKbContainer.addView(rowView);
@@ -563,7 +564,7 @@ public class NnKeyboardView extends LinearLayout {
         } catch (Exception ignored) {}
     }
 
-    private void handleJsonKeyClick(int kc, String disp, Button btn) {
+    private void handleJsonKeyClick(int kc, String disp, Button btn, boolean forceShift) {
         if (kc == 59 || kc == 60 || "Shift".equalsIgnoreCase(disp)) {
             shiftVisual = !shiftVisual;
             modStates.put("SHIFT", shiftVisual ? 1 : 0);
@@ -613,7 +614,7 @@ public class NnKeyboardView extends LinearLayout {
         else if ("切换到符号".equals(disp) || "符".equals(disp)) { switchFullSubTab("symbol"); return; }
         else if ("Fn".equals(disp)) { switchFullSubTab("fn"); return; }
 
-        emitTapKey(kc, disp, shiftVisual, btn);
+        emitTapKey(kc, disp, shiftVisual || forceShift, btn);
     }
 
     private void refreshShiftLabels() {

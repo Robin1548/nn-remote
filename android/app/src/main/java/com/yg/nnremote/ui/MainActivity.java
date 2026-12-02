@@ -11,7 +11,6 @@ import android.graphics.Outline;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
-import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
@@ -37,6 +36,7 @@ import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
 
 import com.yg.nnremote.R;
+import com.yg.nnremote.core.DownloadHelper;
 import com.yg.nnremote.core.HostAgentClient;
 import com.yg.nnremote.core.P2PRouteManager;
 import com.yg.nnremote.core.PhysicalNetHelper;
@@ -45,8 +45,6 @@ import com.yg.nnremote.core.NnConfig;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.ByteArrayOutputStream;
-import java.io.File;
 import java.io.InputStream;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -713,14 +711,10 @@ public class MainActivity extends AppCompatActivity {
         ioExec.execute(() -> {
             try (InputStream is = getContentResolver().openInputStream(uri)) {
                 if (is == null) return;
-                ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                byte[] buf = new byte[16384];
-                int n;
-                while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
                 String name = uri.getLastPathSegment();
                 if (name == null) name = "upload_" + System.currentTimeMillis();
                 if (name.contains("/")) name = name.substring(name.lastIndexOf('/') + 1);
-                agent.uploadFile(name, bos.toByteArray());
+                agent.uploadFileStream(name, is);
                 ui.post(() -> {
                     toast("文件已上传到电脑");
                     loadDirectory(currentDir);
@@ -734,12 +728,9 @@ public class MainActivity extends AppCompatActivity {
     private void downloadRemoteFile(String remotePath, String name) {
         ioExec.execute(() -> {
             try {
-                File dlDir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "nnRemote");
-                if (!dlDir.exists()) //noinspection ResultOfMethodCallIgnored
-                    dlDir.mkdirs();
-                File outFile = new File(dlDir, name);
-                agent.downloadFile(remotePath, outFile);
-                ui.post(() -> toast("已保存到 Download/nnRemote/" + name));
+                String saved = DownloadHelper.saveToDownloads(this, name,
+                        out -> agent.downloadFileTo(remotePath, out));
+                ui.post(() -> toast("已保存到 " + saved));
             } catch (Exception e) {
                 ui.post(() -> toast("下载失败"));
             }
