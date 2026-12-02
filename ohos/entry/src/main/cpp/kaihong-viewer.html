@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>NN Remote · 开鸿远程桌面</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, 'Microsoft YaHei', sans-serif; background: #111a2b; color: #f2f6fb; }
+    body { margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; grid-template-rows: auto 1fr; }
+    header { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem; padding: .8rem 1.2rem; background: #1c2940; }
+    h1 { font-size: 1rem; margin: 0; }
+    #status { color: #b4c7e2; font-size: .875rem; flex: 1; }
+    form { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
+    input, button { font: inherit; border: 1px solid #637a9b; border-radius: 6px; padding: .4rem .65rem; }
+    input { background: #111a2b; min-width: 0; }
+    button { background: #2357c9; color: #fff; cursor: pointer; }
+    button:disabled { opacity: .5; cursor: default; }
+    main { position: relative; display: flex; min-height: 0; min-width: 0; align-items: center; justify-content: center; background: #0b1019; padding: 10px; }
+    canvas { max-width: 100%; max-height: calc(100dvh - 100px); object-fit: contain; touch-action: none; }
+    canvas:focus-visible, button:focus-visible, input:focus-visible { outline: 2px solid #84adff; outline-offset: 2px; }
+    #placeholder { color: #b4c7e2; padding: 1rem; }
+  </style>
+  <script src="/assets/kaihong-viewer.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>NN Remote · 开鸿远程桌面</h1>
+    <span id="status" role="status" aria-live="polite">未连接</span>
+    <form id="connect" autocomplete="off">
+      <input id="token" type="password" placeholder="共享链接或密钥" aria-label="共享链接或密钥" required>
+      <button id="open" type="submit">连接</button>
+      <button id="close" type="button" disabled>断开</button>
+    </form>
+  </header>
+  <main>
+    <p id="placeholder">打开开鸿端复制的共享链接即可连接。</p>
+    <canvas id="screen" tabindex="0" aria-label="开鸿远程画面，点击后可使用键盘" hidden></canvas>
+  </main>
+</body>
+</html>
