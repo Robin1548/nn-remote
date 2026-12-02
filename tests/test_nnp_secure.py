@@ -3,9 +3,12 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 from pathlib import Path
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "host"))
@@ -55,6 +58,21 @@ class PairCodeTests(unittest.TestCase):
         raw = code[len("nn1:"):]
         payload = json.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))
         self.assertEqual(payload.get("secure"), 1)
+
+    def test_require_secure_ctrl_defaults_off_and_has_env_override(self):
+        self.assertFalse(nn_config.DEFAULTS["nnp2"]["require_secure_ctrl"])
+        self.assertIn("NN_NNP2_REQUIRE_SECURE_CTRL", nn_config._ENV_MAP)
+
+    def test_env_override_enables_require_secure_ctrl(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {
+                "NN_CONFIG": str(Path(tmp) / "missing.json"),
+                "NN_DATA_DIR": str(Path(tmp) / "data"),
+                "NN_NNP2_REQUIRE_SECURE_CTRL": "1",
+            }
+            with mock.patch.dict(os.environ, env):
+                cfg = nn_config.load()
+            self.assertTrue(cfg["nnp2"]["require_secure_ctrl"])
 
 
 if __name__ == "__main__":

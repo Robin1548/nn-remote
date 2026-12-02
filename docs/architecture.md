@@ -69,7 +69,9 @@ DXGI 桌面复制 ─► BGRA 帧 ─► NVENC h264（超低延迟，p3，空间
 
 包的认证标签是 `sha256("nnp2:" + 令牌)` 的前 8 字节，这样不知道令牌的人发来的包会被直接丢弃。
 
-配对码带 `secure: 1` 时，安卓端控制包改用 `CTRL_ENC`：每会话密钥 `key = SHA256("nnp2-ctrl-v1:" + 令牌 + sid)`，nonce 为 8 字节 0 + 4 字节序号，AES-GCM tag 128 bit，28 字节 CTRL 头作为 AAD。HELLO flags 的 `0x04` 位声明要求加密，主机收到后拒绝该会话的明文 CTRL。旧客户端仍可走明文 `CTRL`，但新配对默认加密。当前只加密控制通道，视频帧仍为明文。
+配对码带 `secure: 1` 时，安卓端控制包改用 `CTRL_ENC`：每会话密钥 `key = SHA256("nnp2-ctrl-v1:" + 令牌 + sid)`，nonce 为 8 字节 0 + 4 字节序号，AES-GCM tag 128 bit，28 字节 CTRL 头作为 AAD。HELLO flags 的 `0x04` 位声明要求加密，主机收到后拒绝该会话的明文 CTRL。未知 sid 的 `CTRL` / `CTRL_ENC` 一律丢弃，客户端必须先发 HELLO 建立会话。
+
+默认仍接受明文 `CTRL`，以兼容旧版安卓和开鸿客户端；因此默认只保证控制内容保密，不防伪造/降级。开启 `nnp2.require_secure_ctrl`（或环境变量 `NN_NNP2_REQUIRE_SECURE_CTRL=1`）后，主机会拒绝所有明文控制，包括不带 `0x04` 标志的 HELLO 会话；旧客户端将无法控制，修改后需重启主机端。`CTRL_ACK` 的响应体仍为明文，当前只加密控制请求。当前视频帧仍为明文。
 
 ## 视频帧封装
 

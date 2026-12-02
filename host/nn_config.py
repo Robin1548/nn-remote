@@ -40,6 +40,9 @@ DEFAULTS: dict[str, Any] = {
     "easytier": {"node": "", "udp_node": "", "virtual_host": "", "net_name": "", "net_secret": ""},
     # 可选：Sunshine 备用串流引擎
     "sunshine": {"enabled": False, "port": 47984, "state_file": ""},
+    # NNP2 控制通道。require_secure_ctrl 默认关闭以兼容旧版安卓/开鸿客户端；
+    # 开启后拒绝所有明文 CTRL，包括不带 0x04 HELLO 标志的新会话。
+    "nnp2": {"require_secure_ctrl": False},
 }
 
 def _parse_bool(val: str) -> bool:
@@ -57,6 +60,7 @@ _ENV_MAP = {
     "NN_RELAY_CA_FILE": ("relay.ca_file", str),
     "NN_STUN_HOST": ("stun.host", str),
     "NN_STUN_PORT": ("stun.port", int),
+    "NN_NNP2_REQUIRE_SECURE_CTRL": ("nnp2.require_secure_ctrl", _parse_bool),
 }
 
 
