@@ -211,7 +211,7 @@ async def lifespan(app_inst: FastAPI):
             udp_p2p.p2p_server.stop()
 
 
-app = FastAPI(title="NN-Remote Host Agent", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="NN-Remote Host Agent", version="1.0.1", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
