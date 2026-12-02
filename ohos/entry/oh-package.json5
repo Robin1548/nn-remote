@@ -1,0 +1,5 @@
+{
+  "name": "entry",
+  "version": "0.1.0",
+  "dependencies": { "libnn_decoder.so": "file:./src/main/cpp/types/libnn_decoder" }
+}
