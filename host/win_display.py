@@ -2,10 +2,17 @@ import ctypes
 from ctypes import wintypes
 import json
 import os
+from pathlib import Path
 import subprocess
 import threading
 import time
 from typing import Optional
+
+try:
+    import nn_config
+    _DATA_DIR = nn_config.DATA_DIR
+except Exception:
+    _DATA_DIR = Path(__file__).resolve().parent / "data"
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -30,7 +37,7 @@ DISPLAY_DEVICE_PRIMARY_DEVICE = 0x00000004
 WDA_NONE = 0x00000000
 WDA_EXCLUDEFROMCAPTURE = 0x00000011
 
-BACKUP_FILE = r"E:\远程\NN-Remote\host-agent\display_backup.json"
+BACKUP_FILE = str(_DATA_DIR / "display_backup.json")
 SET_DPI_EXE = r"C:\Program Files\Sunshine\tools\SetDpi.exe"
 
 
@@ -154,6 +161,7 @@ def list_displays() -> list[dict]:
 def _save_backup(displays: list[dict]):
     if os.path.exists(BACKUP_FILE):
         return
+    os.makedirs(os.path.dirname(BACKUP_FILE), exist_ok=True)
     data = {d["device_name"]: {"width": d["width"], "height": d["height"], "fps": d["fps"]} for d in displays}
     with open(BACKUP_FILE, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)

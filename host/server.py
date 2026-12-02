@@ -564,11 +564,10 @@ def api_files_download(path: str = Query(...)):
 async def api_files_upload(file: UploadFile = File(...), dest_dir: Optional[str] = Query(default=None)):
     try:
         folder = file_manager.safe_resolve(dest_dir) if dest_dir else file_manager.UPLOAD_DIR
+        folder.mkdir(parents=True, exist_ok=True)
+        target, safe_name = file_manager.safe_upload_target(folder, file.filename)
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
-    folder.mkdir(parents=True, exist_ok=True)
-    safe_name = os.path.basename(file.filename or f"upload_{int(time.time())}")
-    target = folder / safe_name
     size = 0
     with open(target, "wb") as out:
         while True:

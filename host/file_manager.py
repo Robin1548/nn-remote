@@ -1,5 +1,7 @@
 import os
 from pathlib import Path
+import re
+import time
 from typing import Optional
 
 import nn_config
@@ -33,18 +35,56 @@ def safe_resolve(path_str: Optional[str]) -> Path:
     raise PermissionError(f"Access outside allowed roots: {path_str}")
 
 
+def safe_upload_target(folder: Path, filename: Optional[str]) -> tuple[Path, str]:
+    """Sanitize an uploaded filename and verify the resolved destination stays inside folder."""
+    raw = (filename or "").replace("\x00", "").strip()
+    parts = [seg for seg in re.split(r"[/\\]+", raw) if seg]
+    candidate = parts[-1].strip() if parts else ""
+    if not candidate or candidate in (".", "..") or not candidate.strip(". ") or ":" in candidate:
+        candidate = f"upload_{int(time.time())}"
+    folder_resolved = folder.resolve()
+    target = (folder_resolved / candidate).resolve()
+    if folder_resolved not in target.parents:
+        raise PermissionError(f"Upload target escapes destination directory: {filename}")
+    return target, candidate
+
+
+def _build_shortcuts() -> list[dict]:
+    """Build directory shortcuts strictly from existing ALLOWED_ROOTS."""
+    well_known = [
+        (UPLOAD_DIR, "nn快传目录"),
+        (_HOME / "Desktop", "桌面"),
+        (_HOME / "Downloads", "下载"),
+        (_HOME / "Documents", "文档"),
+    ]
+    label_by_key: dict[str, str] = {}
+    for path, label in well_known:
+        try:
+            label_by_key[os.path.normcase(str(path.resolve()))] = label
+        except Exception:
+            continue
+
+    shortcuts: list[dict] = []
+    seen: set[str] = set()
+    for root in ALLOWED_ROOTS:
+        try:
+            resolved = root.resolve()
+            key = os.path.normcase(str(resolved))
+            if key in seen or not resolved.exists() or not resolved.is_dir():
+                continue
+            seen.add(key)
+            name = label_by_key.get(key) or resolved.name or str(resolved)
+            shortcuts.append({"name": name, "path": str(resolved), "is_dir": True})
+        except Exception:
+            continue
+    return shortcuts
+
+
 def list_directory(path_str: Optional[str] = None) -> dict:
     if not path_str:
         return {
             "path": "",
-            "shortcuts": [
-                {"name": "nn快传目录", "path": str(UPLOAD_DIR), "is_dir": True},
-                {"name": "桌面", "path": r"E:\桌面", "is_dir": True},
-                {"name": "下载", "path": os.path.expanduser(r"~\Downloads"), "is_dir": True},
-                {"name": "C盘", "path": "C:\\", "is_dir": True},
-                {"name": "D盘", "path": "D:\\", "is_dir": True},
-                {"name": "E盘", "path": "E:\\", "is_dir": True},
-            ],
+            "shortcuts": _build_shortcuts(),
             "entries": list_directory(str(UPLOAD_DIR))["entries"],
         }
 
