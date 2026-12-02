@@ -263,6 +263,12 @@ public class HostAgentClient {
                 return MediaType.parse("application/octet-stream");
             }
 
+            // 输入流只能读一次：告诉 OkHttp 不要在连接失败后自动重发，
+            // 否则第二次 writeTo 读到的是空流，电脑端会收到被截断的文件。
+            @Override public boolean isOneShot() {
+                return true;
+            }
+
             @Override public void writeTo(okio.BufferedSink sink) throws IOException {
                 byte[] buf = new byte[16384];
                 int n;

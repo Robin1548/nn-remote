@@ -94,6 +94,8 @@ public class H264HardwareDecoder {
     private volatile MediaCodec codec = null;
     private volatile int configuredW = 0;
     private volatile int configuredH = 0;
+    /** 曾经遇到过的超大帧所需的输入缓冲区大小；重建解码器时按它放大 KEY_MAX_INPUT_SIZE。 */
+    private volatile int minInputSize = 0;
     private volatile boolean awaitingIdr = true;
     private long ptsUs = 0L;
     private long lastNeedKfMs = 0L;
@@ -272,6 +274,8 @@ public class H264HardwareDecoder {
                 inBuf.clear();
                 if (payloadLen > inBuf.remaining()) {
                     // 输入缓冲区不足时宁可重置解码器，也不要截断 NAL 产生花屏。
+                    // 同时记下所需大小，重建时放大输入缓冲区；否则每个大关键帧都会被丢掉，画面一直黑屏。
+                    minInputSize = Math.max(minInputSize, Math.min(payloadLen + payloadLen / 2, 32 * 1024 * 1024));
                     releaseCodecQuiet();
                     awaitingIdr = true;
                     requestKeyframeThrottled();
@@ -439,7 +443,7 @@ public class H264HardwareDecoder {
             try {
                 MediaCodec mc = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
                 MediaFormat fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h);
-                fmt.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, Math.max(768 * 1024, w * h));
+                fmt.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, Math.max(minInputSize, Math.max(768 * 1024, w * h)));
                 fmt.setInteger(MediaFormat.KEY_PRIORITY, 0);
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     fmt.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);

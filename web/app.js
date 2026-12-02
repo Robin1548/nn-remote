@@ -1293,6 +1293,8 @@
           kbtn.textContent = item.displayName || '';
           kbtn.onclick = () => {
             const mods = activeModifiersList();
+            // 符号面板直接显示 shifted 字符（!@#…），按键时必须带上 Shift
+            if (item.forceShift && !mods.includes('SHIFT')) mods.push('SHIFT');
             if (item.keyCode) {
               sendControl({ t: 'key', k: item.keyCode, ev: 'tap', mods });
             } else if (item.displayName) {
