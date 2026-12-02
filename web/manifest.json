@@ -1,0 +1,25 @@
+{
+  "name": "nn远程",
+  "short_name": "nn远程",
+  "description": "自研 P2P 低延迟桌面远控客户端",
+  "start_url": "/nn/",
+  "scope": "/nn/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#F4F6FA",
+  "theme_color": "#F4F6FA",
+  "icons": [
+    {
+      "src": "/nn/assets/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/nn/assets/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

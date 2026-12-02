@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 按压微缩（.96）+ 松手弹簧回弹：卡片 / 胶囊 / 按钮通用 -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_pressed="true" android:state_enabled="true">
+        <set>
+            <objectAnimator android:propertyName="scaleX" android:valueTo="0.96" android:duration="110" android:valueType="floatType" android:interpolator="@interpolator/nn_ease" />
+            <objectAnimator android:propertyName="scaleY" android:valueTo="0.96" android:duration="110" android:valueType="floatType" android:interpolator="@interpolator/nn_ease" />
+        </set>
+    </item>
+    <item>
+        <set>
+            <objectAnimator android:propertyName="scaleX" android:valueTo="1" android:duration="340" android:valueType="floatType" android:interpolator="@interpolator/nn_spring" />
+            <objectAnimator android:propertyName="scaleY" android:valueTo="1" android:duration="340" android:valueType="floatType" android:interpolator="@interpolator/nn_spring" />
+        </set>
+    </item>
+</selector>

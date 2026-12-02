@@ -1,0 +1,45 @@
+{
+  "_说明": "复制为 config.json 后按需修改；不需要的段落可以整个删掉，删掉的项使用默认值。",
+
+  "http_port": 48080,
+  "https_port": 48443,
+  "data_dir": "data",
+
+  "relay": {
+    "_说明": "自建中继（relay/relay_server.py）的地址。留空 = 只支持局域网直连。",
+    "host": "",
+    "port": 34433
+  },
+
+  "stun": {
+    "_说明": "P2P 打洞用的 STUN 服务器。留空时使用中继主机的 3478 端口；中继也没配则不打洞。",
+    "host": "",
+    "port": 3478
+  },
+
+  "turn": {
+    "_说明": "可选：网页端 WebRTC 用的 TURN 服务器（例如自建 coturn）。",
+    "urls": [],
+    "username": "",
+    "credential": ""
+  },
+
+  "easytier": {
+    "_说明": "可选：EasyTier 组网兜底。node 留空 = 关闭。会随配对码下发到手机。",
+    "node": "",
+    "udp_node": "",
+    "virtual_host": "",
+    "net_name": "",
+    "net_secret": ""
+  },
+
+  "sunshine": {
+    "_说明": "可选：Sunshine 备用串流引擎。state_file 为 Sunshine 的 sunshine_state.json 路径。",
+    "enabled": false,
+    "port": 47984,
+    "state_file": ""
+  },
+
+  "upload_dir": "",
+  "file_roots": []
+}

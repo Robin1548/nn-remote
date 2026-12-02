@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 白色圆形滑块 + 发丝描边（26dp 画布，内缩 2dp） -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:width="26dp" android:height="26dp">
+        <shape android:shape="oval"><solid android:color="@android:color/transparent" /></shape>
+    </item>
+    <item android:left="2dp" android:top="2dp" android:right="2dp" android:bottom="2dp">
+        <shape android:shape="oval">
+            <solid android:color="#FFFFFF" />
+            <stroke android:width="0.5dp" android:color="#14000000" />
+        </shape>
+    </item>
+</layer-list>

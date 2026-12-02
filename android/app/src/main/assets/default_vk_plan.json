@@ -1,0 +1,252 @@
+[
+  {
+    "config_info": {
+      "name": "默认方案",
+      "source": "nn-remote"
+    },
+    "virtual_keys": [
+      {
+        "type": "direction_swipehold",
+        "label": "W+A+S+D",
+        "display_name": "wasd",
+        "description": "",
+        "icon": {
+          "position": {
+            "layout": "global",
+            "rel_x": 18,
+            "rel_y": 70
+          },
+          "visibility": true,
+          "radius": 68
+        }
+      },
+      {
+        "type": "directional_mouse_scroll",
+        "label": "",
+        "display_name": "",
+        "description": "",
+        "icon": {
+          "position": {
+            "layout": "global",
+            "rel_x": 10,
+            "rel_y": 40
+          },
+          "visibility": true,
+          "radius": 20
+        },
+        "extra": {
+          "sensitivity": 50
+        }
+      },
+      {
+        "type": "single_key",
+        "label": "ESCAPE",
+        "display_name": "Esc",
+        "description": "",
+        "icon": {
+          "position": {
+            "layout": "global",
+            "rel_x": 8,
+            "rel_y": 8
+          },
+          "visibility": true,
+          "radius": 20
+        },
+        "extra": {
+          "press_can_be_dragged": false,
+          "press_and_lock": false
+        }
+      },
+      {
+        "type": "single_key",
+        "label": "TAB",
+        "display_name": "Tab",
+        "description": "",
+        "icon": {
+          "position": {
+            "layout": "global",
+            "rel_x": 16,
+            "rel_y": 8
+          },
+          "visibility": true,
+          "radius": 20
+        },
+        "extra": {
+          "press_can_be_dragged": false,
+          "press_and_lock": false
+        }
+      },
+      {
+        "type": "single_key",
+        "label": "SHIFT_LEFT",
+        "display_name": "Shift",
+        "description": "",
+        "icon": {
+          "position": {
+            "layout": "global",
+            "rel_x": 30,
+            "rel_y": 88
+          },
+          "visibility": true,
+          "radius": 20
+        },
+        "extra": {
+          "press_can_be_dragged": false,
+          "press_and_lock": false
+        }
+      },
+      {
+        "type": "single_key",
+        "label": "CTRL_LEFT",
+        "display_name": "Ctrl",
+        "description": "",
+        "icon": {
+          "position": {
+            "layout": "global",
+            "rel_x": 37,
+            "rel_y": 88
+          },
+          "visibility": true,
+          "radius": 20
+        },
+        "extra": {
+          "press_can_be_dragged": false,
+          "press_and_lock": false
+        }
+      },
+      {
+        "type": "single_key",
+        "label": "MOUSE_PRIMARY",
+        "display_name": "左键",
+        "description": "",
+        "icon": {
+          "position": {
+            "layout": "global",
+            "rel_x": 76,
+            "rel_y": 72
+          },
+          "visibility": true,
+          "radius": 22
+        },
+        "extra": {
+          "press_can_be_dragged": true,
+          "press_and_lock": false
+        }
+      },
+      {
+        "type": "single_key",
+        "label": "MOUSE_SECONDARY",
+        "display_name": "右键",
+        "description": "",
+        "icon": {
+          "position": {
+            "layout": "global",
+            "rel_x": 84,
+            "rel_y": 60
+          },
+          "visibility": true,
+          "radius": 20
+        },
+        "extra": {
+          "press_can_be_dragged": true,
+          "press_and_lock": false
+        }
+      },
+      {
+        "type": "single_key",
+        "label": "SPACE",
+        "display_name": "Space",
+        "description": "",
+        "icon": {
+          "position": {
+            "layout": "global",
+            "rel_x": 84,
+            "rel_y": 86
+          },
+          "visibility": true,
+          "radius": 22
+        },
+        "extra": {
+          "press_can_be_dragged": false,
+          "press_and_lock": false
+        }
+      },
+      {
+        "type": "single_key",
+        "label": "E",
+        "display_name": "E",
+        "description": "",
+        "icon": {
+          "position": {
+            "layout": "global",
+            "rel_x": 90,
+            "rel_y": 40
+          },
+          "visibility": true,
+          "radius": 18
+        },
+        "extra": {
+          "press_can_be_dragged": false,
+          "press_and_lock": false
+        }
+      },
+      {
+        "type": "single_key",
+        "label": "R",
+        "display_name": "R",
+        "description": "",
+        "icon": {
+          "position": {
+            "layout": "global",
+            "rel_x": 90,
+            "rel_y": 28
+          },
+          "visibility": true,
+          "radius": 18
+        },
+        "extra": {
+          "press_can_be_dragged": false,
+          "press_and_lock": false
+        }
+      },
+      {
+        "type": "single_key",
+        "label": "Q",
+        "display_name": "Q",
+        "description": "",
+        "icon": {
+          "position": {
+            "layout": "global",
+            "rel_x": 82,
+            "rel_y": 28
+          },
+          "visibility": true,
+          "radius": 18
+        },
+        "extra": {
+          "press_can_be_dragged": false,
+          "press_and_lock": false
+        }
+      },
+      {
+        "type": "single_key",
+        "label": "ENTER",
+        "display_name": "Enter",
+        "description": "",
+        "icon": {
+          "position": {
+            "layout": "global",
+            "rel_x": 92,
+            "rel_y": 86
+          },
+          "visibility": true,
+          "radius": 20
+        },
+        "extra": {
+          "press_can_be_dragged": false,
+          "press_and_lock": false
+        }
+      }
+    ]
+  }
+]

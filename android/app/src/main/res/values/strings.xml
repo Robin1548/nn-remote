@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">nn远程</string>
+
+    <!-- 文案 -->
+    <string name="tab_device">我的设备</string>
+    <string name="tab_files">文件传输</string>
+    <string name="tab_p2p">P2P 组网</string>
+    <string name="tab_profile">我的</string>
+
+    <string name="status_online">在线</string>
+    <string name="status_disconnect">离线</string>
+    <string name="enter_desktop">进入桌面</string>
+    <string name="file_transfer">文件传输</string>
+    <string name="lock_screen">锁屏</string>
+
+    <string name="pointer_mode">鼠标指针</string>
+    <string name="touch_mode">触控模式</string>
+    <string name="vk_mode">游戏按键</string>
+    <string name="view_only">仅观看</string>
+    <string name="quit_remote">退出远程</string>
+
+    <!-- MediaCodecDecoderRenderer 统计文本所需标准格式串 -->
+    <string name="perf_overlay_streamdetails">视频流: %1$s (%2$.1f FPS)</string>
+    <string name="perf_overlay_decoder">解码器: %1$s</string>
+    <string name="perf_overlay_incomingfps">网络帧率: %1$.1f FPS</string>
+    <string name="perf_overlay_renderingfps">渲染帧率: %1$.1f FPS</string>
+    <string name="perf_overlay_netdrops">网络丢帧: %1$.2f%%</string>
+    <string name="perf_overlay_netlatency">网络延迟: %1$d ms (方差 %2$d ms)</string>
+    <string name="perf_overlay_hostprocessinglatency">主机编码耗时: min %1$.1f / max %2$.1f / avg %3$.1f ms</string>
+    <string name="perf_overlay_dectime">解码耗时: %1$.2f ms</string>
+</resources>

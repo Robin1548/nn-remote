@@ -1,0 +1,217 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  nn远程 串流页
+  画面区铺满整屏；贴边工具栏 / 控制中心 / 悬浮球 / 拇指鼠标由 StreamActivity 以代码挂到 streamRoot 顶层。
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/streamRoot"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#000000">
+
+    <!-- 常驻隐形系统输入法承接桥（保持 VISIBLE，兼容小米 HyperOS 自动弹键盘） -->
+    <com.yg.nnremote.ui.InvisibleImeEditText
+        android:id="@+id/globalImeBridge"
+        android:layout_width="24dp"
+        android:layout_height="24dp"
+        android:layout_gravity="top|start"
+        android:visibility="visible" />
+
+    <LinearLayout
+        android:id="@+id/mainStreamColumn"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical">
+
+        <View
+            android:id="@+id/statusBarSpacer"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:background="#000000" />
+
+        <FrameLayout
+            android:id="@+id/streamViewportArea"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:clipChildren="false">
+
+            <!-- 视频画布（双指 0.8x~6.0x 缩放与平移） -->
+            <FrameLayout
+                android:id="@+id/videoStageContainer"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent">
+
+                <SurfaceView
+                    android:id="@+id/streamSurface"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:layout_gravity="center"
+                    android:visibility="gone" />
+
+                <TextureView
+                    android:id="@+id/h264TextureView"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:layout_gravity="center"
+                    android:visibility="visible" />
+
+                <ImageView
+                    android:id="@+id/nativeFrameIv"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:background="#000000"
+                    android:scaleType="fitCenter" />
+            </FrameLayout>
+
+            <!-- 屏幕画笔批注层（仅批注模式接收触摸） -->
+            <com.yg.nnremote.ui.TouchRippleOverlayView
+                android:id="@+id/touchRippleLayer"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+            <!-- 手势层（GestureContainer） -->
+            <FrameLayout
+                android:id="@+id/gestureLayer"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+            <!-- 本地光标 PointerMouseView：20dp，热点由形状决定 -->
+            <ImageView
+                android:id="@+id/pointerCursorIv"
+                android:layout_width="20dp"
+                android:layout_height="20dp"
+                android:scaleType="fitCenter"
+                android:visibility="gone" />
+
+            <!-- 网络状态 HUD：#CC242429 底 6dp 圆角，11sp 70% 白，右上 12dp -->
+            <TextView
+                android:id="@+id/statsHudTv"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|end"
+                android:layout_marginTop="12dp"
+                android:layout_marginEnd="12dp"
+                android:background="@drawable/bg_nn_hud"
+                android:clickable="false"
+                android:focusable="false"
+                android:fontFeatureSettings="tnum"
+                android:lineSpacingExtra="2dp"
+                android:paddingHorizontal="8dp"
+                android:paddingVertical="4dp"
+                android:text="直连中..."
+                android:textColor="#B2FFFFFF"
+                android:textSize="11sp" />
+
+            <!-- 鼠标三键层（布局 dk，仅指针模式）：左/右键距底 80dp；滚轮条 24×100dp 距底 200dp、右 20dp；中键贴滚轮左侧 10dp -->
+            <FrameLayout
+                android:id="@+id/mouseCornerLayer"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:visibility="gone">
+
+                <!-- 三键层：左右键 packed chain 水平居中、间距 20dp、距底 80dp；
+                     滚轮条 24x100dp 距右 20dp、距底 200dp，中键在滚轮左侧 10dp 垂直居中。
+                     四个控件都是本层直接子 View：长按后可拖动换位（translation），且拖出原位后仍能接收触摸。 -->
+                <ImageView
+                    android:id="@+id/btnCornerLeft"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:layout_gravity="bottom|center_horizontal"
+                    android:layout_marginEnd="32dp"
+                    android:layout_marginBottom="80dp"
+                    android:src="@drawable/nn_ic_op" />
+
+                <ImageView
+                    android:id="@+id/btnCornerRight"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:layout_gravity="bottom|center_horizontal"
+                    android:layout_marginStart="32dp"
+                    android:layout_marginBottom="80dp"
+                    android:src="@drawable/nn_ic_ig" />
+
+                <com.yg.nnremote.ui.kit.NnRollerView
+                    android:id="@+id/rollerBarView"
+                    android:layout_width="24dp"
+                    android:layout_height="100dp"
+                    android:layout_gravity="bottom|end"
+                    android:layout_marginEnd="20dp"
+                    android:layout_marginBottom="200dp" />
+
+                <ImageView
+                    android:id="@+id/btnCornerMid"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:layout_gravity="bottom|end"
+                    android:layout_marginEnd="54dp"
+                    android:layout_marginBottom="228dp"
+                    android:src="@drawable/nn_ic_eq" />
+            </FrameLayout>
+
+            <!-- 游戏虚拟按键层 -->
+            <com.yg.nnremote.ui.VirtualKeyOverlayView
+                android:id="@+id/vkOverlayLayer"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:visibility="gone" />
+
+            <!-- 屏幕批注工具条 -->
+            <LinearLayout
+                android:id="@+id/annotationBar"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|start"
+                android:layout_marginStart="14dp"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/bg_nn_hud"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="12dp"
+                android:paddingVertical="6dp"
+                android:visibility="gone">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="批注"
+                    android:textColor="#FF639CFF"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnAnnClear"
+                    android:layout_width="wrap_content"
+                    android:layout_height="32dp"
+                    android:layout_marginStart="12dp"
+                    android:background="@drawable/nn_ic_hj"
+                    android:gravity="center"
+                    android:paddingHorizontal="10dp"
+                    android:text="清空"
+                    android:textColor="#B2FFFFFF"
+                    android:textSize="12sp" />
+
+                <TextView
+                    android:id="@+id/btnAnnExit"
+                    android:layout_width="wrap_content"
+                    android:layout_height="32dp"
+                    android:layout_marginStart="4dp"
+                    android:background="@drawable/nn_ic_hj"
+                    android:gravity="center"
+                    android:paddingHorizontal="10dp"
+                    android:text="退出"
+                    android:textColor="#B2FFFFFF"
+                    android:textSize="12sp" />
+            </LinearLayout>
+        </FrameLayout>
+    </LinearLayout>
+
+    <!-- 键盘面板（输入法 / 快捷键 / 电脑键盘） -->
+    <com.yg.nnremote.ui.NnKeyboardView
+        android:id="@+id/keyboardDock"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:elevation="14dp"
+        android:visibility="gone" />
+</FrameLayout>

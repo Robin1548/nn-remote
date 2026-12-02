@@ -1,0 +1,258 @@
+{
+  "version": 1,
+  "keyRowList": [
+    {
+      "height": 1.0,
+      "keyItemList": [
+        {
+          "displayName": "F1",
+          "keyCode": 131,
+          "width": 1.0
+        },
+        {
+          "displayName": "F2",
+          "keyCode": 132,
+          "width": 1.0
+        },
+        {
+          "displayName": "F3",
+          "keyCode": 133,
+          "width": 1.0
+        },
+        {
+          "displayName": "F4",
+          "keyCode": 134,
+          "width": 1.0
+        },
+        {
+          "displayName": "F5",
+          "keyCode": 135,
+          "width": 1.0
+        },
+        {
+          "displayName": "F6",
+          "keyCode": 136,
+          "width": 1.0
+        },
+        {
+          "displayName": "Esc",
+          "keyCode": 111,
+          "width": 1.0,
+          "style": "functional"
+        }
+      ]
+    },
+    {
+      "height": 1.0,
+      "keyItemList": [
+        {
+          "displayName": "F7",
+          "keyCode": 137,
+          "width": 1.0
+        },
+        {
+          "displayName": "F8",
+          "keyCode": 138,
+          "width": 1.0
+        },
+        {
+          "displayName": "F9",
+          "keyCode": 139,
+          "width": 1.0
+        },
+        {
+          "displayName": "F10",
+          "keyCode": 140,
+          "width": 1.0
+        },
+        {
+          "displayName": "F11",
+          "keyCode": 141,
+          "width": 1.0
+        },
+        {
+          "displayName": "F12",
+          "keyCode": 142,
+          "width": 1.0
+        },
+        {
+          "displayName": "PrtSc",
+          "keyCode": 120,
+          "width": 1.0,
+          "style": "functional"
+        }
+      ]
+    },
+    {
+      "height": 1.0,
+      "keyItemList": [
+        {
+          "displayName": "Ins",
+          "keyCode": 124,
+          "width": 1.4
+        },
+        {
+          "displayName": "Home",
+          "keyCode": 122,
+          "width": 1.4
+        },
+        {
+          "displayName": "PgUp",
+          "keyCode": 92,
+          "width": 1.4
+        },
+        {
+          "displayName": "7",
+          "keyCode": 151,
+          "width": 1.0,
+          "shiftDisplayName": "&"
+        },
+        {
+          "displayName": "8",
+          "keyCode": 152,
+          "width": 1.0,
+          "shiftDisplayName": "*"
+        },
+        {
+          "displayName": "9",
+          "keyCode": 153,
+          "width": 1.0,
+          "shiftDisplayName": "("
+        },
+        {
+          "displayName": "−",
+          "keyCode": 156,
+          "width": 1.0
+        }
+      ]
+    },
+    {
+      "height": 1.0,
+      "keyItemList": [
+        {
+          "displayName": "Del",
+          "keyCode": 112,
+          "width": 1.4
+        },
+        {
+          "displayName": "End",
+          "keyCode": 123,
+          "width": 1.4
+        },
+        {
+          "displayName": "PgDn",
+          "keyCode": 93,
+          "width": 1.4
+        },
+        {
+          "displayName": "4",
+          "keyCode": 148,
+          "width": 1.0,
+          "shiftDisplayName": "$"
+        },
+        {
+          "displayName": "5",
+          "keyCode": 149,
+          "width": 1.0,
+          "shiftDisplayName": "%"
+        },
+        {
+          "displayName": "6",
+          "keyCode": 150,
+          "width": 1.0,
+          "shiftDisplayName": "^"
+        },
+        {
+          "displayName": "+",
+          "keyCode": 157,
+          "width": 1.0
+        }
+      ]
+    },
+    {
+      "height": 1.0,
+      "keyItemList": [
+        {
+          "displayName": "ABC",
+          "keyCode": 0,
+          "width": 1.4,
+          "style": "functional"
+        },
+        {
+          "displayName": "↑",
+          "keyCode": 19,
+          "width": 1.4,
+          "style": "functional"
+        },
+        {
+          "displayName": "Pause",
+          "keyCode": 121,
+          "width": 1.4
+        },
+        {
+          "displayName": "1",
+          "keyCode": 145,
+          "width": 1.0,
+          "shiftDisplayName": "!"
+        },
+        {
+          "displayName": "2",
+          "keyCode": 146,
+          "width": 1.0,
+          "shiftDisplayName": "@"
+        },
+        {
+          "displayName": "3",
+          "keyCode": 147,
+          "width": 1.0,
+          "shiftDisplayName": "#"
+        },
+        {
+          "displayName": "⏎",
+          "keyCode": 160,
+          "width": 1.0
+        }
+      ]
+    },
+    {
+      "height": 1.0,
+      "keyItemList": [
+        {
+          "displayName": "←",
+          "keyCode": 21,
+          "width": 1.4,
+          "style": "functional"
+        },
+        {
+          "displayName": "↓",
+          "keyCode": 20,
+          "width": 1.4,
+          "style": "functional"
+        },
+        {
+          "displayName": "→",
+          "keyCode": 22,
+          "width": 1.4,
+          "style": "functional"
+        },
+        {
+          "displayName": "0",
+          "keyCode": 144,
+          "width": 2.0,
+          "shiftDisplayName": ")"
+        },
+        {
+          "displayName": ".",
+          "keyCode": 158,
+          "width": 1.0,
+          "shiftDisplayName": ">"
+        },
+        {
+          "displayName": "Num",
+          "keyCode": 143,
+          "width": 1.0
+        }
+      ]
+    }
+  ]
+}

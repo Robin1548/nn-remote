@@ -1,0 +1,13 @@
+# nn 远程主机端（Windows 10/11，Python 3.11+）
+fastapi>=0.110
+uvicorn>=0.29
+pydantic>=2.6
+python-multipart>=0.0.9
+websockets>=12
+aiohttp>=3.9
+numpy>=1.26
+av>=12            # PyAV：NVENC / x264 编码
+aiortc>=1.9       # 网页端 WebRTC 通道
+cryptography>=42  # 自动生成本地 HTTPS 证书
+mss>=9            # DXGI 不可用时的截屏兜底
+Pillow>=10

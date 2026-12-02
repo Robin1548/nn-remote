@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Lucide "usb" (ISC License) - converted by scripts/icons/lucide2vd.py -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M9,7a1,1,0,1,0,2,0a1,1,0,1,0,-2,0ZM3,20a1,1,0,1,0,2,0a1,1,0,1,0,-2,0ZM4.7,19.3L19,5M21,3l-3,1l2,2ZM9.26,7.68L5,12l2,5M10,14l5,2l3.5,-3.5M18,12l1,-1l1,1l-1,1Z"
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.75"
+        android:strokeAlpha="0.3"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

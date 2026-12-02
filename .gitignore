@@ -1,0 +1,31 @@
+# ---- 密钥与本机数据（绝不能提交） ----
+host/config.json
+host/data/
+relay/certs/
+android/keystore.properties
+*.jks
+*.keystore
+*.pem
+*.key
+*.crt
+agent_token.txt
+
+# ---- 构建产物 ----
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.apk
+*.aab
+dist/
+
+# ---- Python ----
+__pycache__/
+*.pyc
+.venv/
+*.log
+
+# ---- 系统 ----
+.DS_Store
+Thumbs.db

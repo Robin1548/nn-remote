@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- UI Moments spring 曲线 cubic-bezier(.3,1.45,.5,1) 的轻快过冲回弹 -->
+<pathInterpolator xmlns:android="http://schemas.android.com/apk/res/android"
+    android:controlX1="0.3" android:controlY1="1.45"
+    android:controlX2="0.5" android:controlY2="1" />

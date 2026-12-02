@@ -1,0 +1,1492 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/nn_light_bg"
+    android:fitsSystemWindows="true"
+    android:orientation="vertical">
+
+    <!-- 主内容路由容器 -->
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <!-- ======================================================= -->
+        <!-- 1. 一级首页 Tab1：可控设备列表 -->
+        <!-- ======================================================= -->
+        <ScrollView
+            android:id="@+id/viewDeviceList"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingHorizontal="16dp"
+                android:paddingTop="14dp"
+                android:paddingBottom="24dp">
+
+                <!-- 顶栏：可控设备 + 全部设备胶囊 -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="可控设备"
+                        android:textColor="@color/nn_text_primary"
+                        android:textSize="22sp"
+                        android:textStyle="bold" />
+
+                    <LinearLayout
+                        android:id="@+id/btnTopRefresh"
+                        android:layout_width="wrap_content"
+                        android:layout_height="30dp"
+                        android:background="@drawable/bg_light_pill"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center_vertical"
+                        android:paddingHorizontal="12dp"
+    android:stateListAnimator="@animator/nn_press_scale">
+
+                        <ImageView
+                            android:layout_width="16dp"
+                            android:layout_height="16dp"
+                            android:src="@drawable/ic_home_all_devices" />
+
+                        <TextView
+                            android:id="@+id/topRefreshLabel"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="5dp"
+                            android:text="全部设备"
+                            android:textColor="@color/nn_text_primary"
+                            android:textSize="13sp" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- 分组标题：在线设备 1 -->
+                <TextView
+                    android:id="@+id/deviceGroupHeader"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:drawableEnd="@drawable/ic_chevron_up_14"
+                    android:drawablePadding="6dp"
+                    android:gravity="center_vertical"
+                    android:text="在线设备 1"
+                    android:textColor="#5E6061"
+                    android:textSize="14sp" />
+
+                <!-- 正版左图右文白底横卡 -->
+                <LinearLayout
+                    android:id="@+id/deviceListCard"
+                    android:layout_width="match_parent"
+                    android:layout_height="72dp"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/bg_light_card_12"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+    android:stateListAnimator="@animator/nn_press_scale">
+
+                    <FrameLayout
+                        android:id="@+id/listPreviewBox"
+                        android:layout_width="124dp"
+                        android:layout_height="match_parent"
+                        android:background="#D9E2EF">
+
+                        <ImageView
+                            android:id="@+id/listPreviewIv"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:scaleType="centerCrop"
+                            android:src="@drawable/wallpaper_windows" />
+
+                        <LinearLayout
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:minHeight="14dp"
+                            android:layout_gravity="top|start"
+                            android:layout_margin="4dp"
+                            android:background="@drawable/bg_nn_pill_dark"
+                            android:gravity="center_vertical"
+                            android:paddingHorizontal="4dp">
+
+                            <View
+                                android:id="@+id/listStatusDot"
+                                android:layout_width="5dp"
+                                android:layout_height="5dp"
+                                android:background="@color/nn_grey_3" />
+
+                            <TextView
+                                android:id="@+id/listStatusText"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="3dp"
+                                android:text="检查中"
+                                android:textColor="@color/nn_white"
+                                android:textSize="9sp" />
+                        </LinearLayout>
+                    </FrameLayout>
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="6dp">
+
+                        <TextView
+                            android:id="@+id/listHostNameTv"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:text="我的电脑"
+                            android:textColor="@color/nn_text_primary"
+                            android:textSize="16sp" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <FrameLayout
+                                android:layout_width="16dp"
+                                android:layout_height="16dp"
+                                android:background="@drawable/bg_os_badge">
+
+                                <ImageView
+                                    android:layout_width="10dp"
+                                    android:layout_height="10dp"
+                                    android:layout_gravity="center"
+                                    android:src="@drawable/ic_toolbar_windows_24"
+                                    android:tint="@color/nn_white" />
+                            </FrameLayout>
+
+                            <TextView
+                                android:id="@+id/listSpecsTv"
+                                android:visibility="gone"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="7dp"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:maxLines="1"
+                                android:text="正在获取设备..."
+                                android:textColor="@color/nn_text_secondary"
+                                android:textSize="12sp" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <ImageView
+                        android:layout_width="16dp"
+                        android:layout_height="16dp"
+                        android:layout_marginEnd="10dp"
+                        android:src="@drawable/ic_arrow_right_16"
+                        android:tint="#A4A4A4" />
+                </LinearLayout>
+            </LinearLayout>
+        </ScrollView>
+
+        <!-- ======================================================= -->
+        <!-- 2. 二级设备详情页            -->
+        <!-- ======================================================= -->
+        <ScrollView
+            android:id="@+id/viewDeviceDetail"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scrollbars="none"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingBottom="28dp">
+
+                <!-- 顶栏：<  [● 在线]  电脑名  ⋮ -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="56dp"
+                    android:gravity="center_vertical"
+                    android:paddingHorizontal="12dp">
+
+                    <TextView
+                        android:id="@+id/btnDetailBack"
+                        android:layout_width="36dp"
+                        android:layout_height="36dp"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:text="‹"
+                        android:textColor="@color/nn_text_primary"
+                        android:textSize="26sp"
+    android:background="?attr/selectableItemBackground"/>
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="26dp"
+                        android:layout_marginStart="4dp"
+                        android:background="@drawable/bg_nn_pill_dark"
+                        android:gravity="center_vertical"
+                        android:paddingHorizontal="9dp">
+
+                        <View
+                            android:id="@+id/detailStatusDot"
+                            android:layout_width="7dp"
+                            android:layout_height="7dp"
+                            android:background="@color/nn_green_online" />
+
+                        <TextView
+                            android:id="@+id/detailStatusBadge"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="5dp"
+                            android:text="在线"
+                            android:textColor="@color/nn_white"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/detailHostTitle"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="10dp"
+                        android:layout_weight="1"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:text="我的电脑"
+                        android:textColor="@color/nn_text_primary"
+                        android:textSize="18sp"
+                        android:textStyle="bold" />
+
+                    <FrameLayout
+                        android:id="@+id/btnDetailMoreMenu"
+                        android:layout_width="36dp"
+                        android:layout_height="36dp"
+                        android:clickable="true"
+                        android:focusable="true"
+    android:background="?attr/selectableItemBackground">
+
+                        <ImageView
+                            android:layout_width="20dp"
+                            android:layout_height="20dp"
+                            android:layout_gravity="center"
+                            android:src="@drawable/ic_more_vertical_black_20" />
+                    </FrameLayout>
+                </LinearLayout>
+
+                <!-- 主卡片：大封面(进入桌面 >) + 4等分动作栏 -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginHorizontal="16dp"
+                    android:layout_marginTop="4dp"
+                    android:background="@drawable/bg_light_card_12"
+                    android:orientation="vertical">
+
+                    <FrameLayout
+                        android:id="@+id/detailPreviewBox"
+                        android:layout_width="match_parent"
+                        android:layout_height="208dp"
+                        android:background="#E4EAF2"
+                        android:clickable="true"
+                        android:focusable="true"
+    android:stateListAnimator="@animator/nn_press_scale">
+
+                        <ImageView
+                            android:id="@+id/detailPreviewIv"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:scaleType="centerCrop"
+                            android:src="@drawable/wallpaper_windows" />
+
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="84dp"
+                            android:layout_gravity="bottom"
+                            android:background="@drawable/bg_cover_bottom_grad" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_gravity="bottom|center_horizontal"
+                            android:layout_marginBottom="16dp"
+                            android:text="进入桌面  ›"
+                            android:textColor="@color/nn_white"
+                            android:textSize="16sp"
+                            android:textStyle="bold" />
+                    </FrameLayout>
+
+                    <!-- 4等分：文件传输 | 观看模式 | 终端 | 更多 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="80dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingHorizontal="4dp">
+
+                        <LinearLayout
+                            android:id="@+id/btnToolFiles"
+                            android:layout_width="0dp"
+                            android:layout_height="match_parent"
+                            android:layout_weight="1"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:orientation="vertical"
+    android:background="?attr/selectableItemBackground">
+
+                            <ImageView
+                                android:layout_width="24dp"
+                                android:layout_height="24dp"
+                                android:src="@drawable/ic_tool_file_transfer" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:maxLines="1"
+                                android:text="文件传输"
+                                android:textColor="@color/nn_text_primary"
+                                android:textSize="12sp" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:id="@+id/btnToolViewOnly"
+                            android:layout_width="0dp"
+                            android:layout_height="match_parent"
+                            android:layout_weight="1"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:orientation="vertical"
+    android:background="?attr/selectableItemBackground">
+
+                            <ImageView
+                                android:layout_width="24dp"
+                                android:layout_height="24dp"
+                                android:src="@drawable/ic_tool_view_mode" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:maxLines="1"
+                                android:text="观看模式"
+                                android:textColor="@color/nn_text_primary"
+                                android:textSize="12sp" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:id="@+id/btnToolTerminal"
+                            android:layout_width="0dp"
+                            android:layout_height="match_parent"
+                            android:layout_weight="1"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:orientation="vertical"
+    android:background="?attr/selectableItemBackground">
+
+                            <ImageView
+                                android:layout_width="24dp"
+                                android:layout_height="24dp"
+                                android:src="@drawable/ic_tool_terminal" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:maxLines="1"
+                                android:text="终端"
+                                android:textColor="@color/nn_text_primary"
+                                android:textSize="12sp" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:id="@+id/btnToolMore"
+                            android:layout_width="0dp"
+                            android:layout_height="match_parent"
+                            android:layout_weight="1"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:orientation="vertical"
+    android:background="?attr/selectableItemBackground">
+
+                            <ImageView
+                                android:layout_width="24dp"
+                                android:layout_height="24dp"
+                                android:src="@drawable/ic_grid_more_black_20" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:maxLines="1"
+                                android:text="更多"
+                                android:textColor="@color/nn_text_primary"
+                                android:textSize="12sp" />
+                        </LinearLayout>
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- 快速启动区块 -->
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginHorizontal="16dp"
+                    android:layout_marginTop="20dp"
+                    android:text="快速启动"
+                    android:textColor="@color/nn_text_primary"
+                    android:textSize="17sp"
+                    android:textStyle="bold" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginHorizontal="16dp"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_light_card_12"
+                    android:orientation="vertical"
+                    android:padding="14dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal">
+
+                        <LinearLayout
+                            android:id="@+id/qaExplorer"
+                            android:layout_width="0dp"
+                            android:layout_height="68dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_light_input"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:orientation="vertical"
+    android:stateListAnimator="@animator/nn_press_scale">
+
+                            <ImageView
+                                android:layout_width="24dp"
+                                android:layout_height="24dp"
+                                android:src="@drawable/ic_yellow_folder" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:text="文件资源管理器"
+                                android:textColor="@color/nn_text_primary"
+                                android:textSize="11sp" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:id="@+id/qaBrowser"
+                            android:layout_width="0dp"
+                            android:layout_height="68dp"
+                            android:layout_marginStart="8dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_light_input"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:orientation="vertical"
+    android:stateListAnimator="@animator/nn_press_scale">
+
+                            <ImageView
+                                android:layout_width="24dp"
+                                android:layout_height="24dp"
+                                android:src="@drawable/ic_toolbar_desktop_24"
+                                android:tint="@color/nn_brand_1" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:text="默认浏览器"
+                                android:textColor="@color/nn_text_primary"
+                                android:textSize="11sp" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:id="@+id/qaTaskMgr"
+                            android:layout_width="0dp"
+                            android:layout_height="68dp"
+                            android:layout_marginStart="8dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_light_input"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:orientation="vertical"
+    android:stateListAnimator="@animator/nn_press_scale">
+
+                            <ImageView
+                                android:layout_width="24dp"
+                                android:layout_height="24dp"
+                                android:src="@drawable/ic_toolbar_task_manager_24"
+                                android:tint="@color/nn_text_primary" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:text="任务管理器"
+                                android:textColor="@color/nn_text_primary"
+                                android:textSize="11sp" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="horizontal">
+
+                        <LinearLayout
+                            android:id="@+id/qaCmd"
+                            android:layout_width="0dp"
+                            android:layout_height="68dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_light_input"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:orientation="vertical"
+    android:stateListAnimator="@animator/nn_press_scale">
+
+                            <ImageView
+                                android:layout_width="24dp"
+                                android:layout_height="24dp"
+                                android:src="@drawable/ic_tool_terminal" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:text="PowerShell"
+                                android:textColor="@color/nn_text_primary"
+                                android:textSize="11sp" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:id="@+id/qaNotepad"
+                            android:layout_width="0dp"
+                            android:layout_height="68dp"
+                            android:layout_marginStart="8dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_light_input"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:orientation="vertical"
+    android:stateListAnimator="@animator/nn_press_scale">
+
+                            <ImageView
+                                android:layout_width="24dp"
+                                android:layout_height="24dp"
+                                android:src="@drawable/icon_file_other" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:text="记事本"
+                                android:textColor="@color/nn_text_primary"
+                                android:textSize="11sp" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:id="@+id/qaCalc"
+                            android:layout_width="0dp"
+                            android:layout_height="68dp"
+                            android:layout_marginStart="8dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_light_input"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:orientation="vertical"
+    android:stateListAnimator="@animator/nn_press_scale">
+
+                            <ImageView
+                                android:layout_width="24dp"
+                                android:layout_height="24dp"
+                                android:src="@drawable/ic_app_grid_add" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:text="计算器"
+                                android:textColor="@color/nn_text_primary"
+                                android:textSize="11sp" />
+                        </LinearLayout>
+                    </LinearLayout>
+                </LinearLayout>
+            </LinearLayout>
+        </ScrollView>
+
+        <!-- ======================================================= -->
+        <!-- 3. 更多工具子页         -->
+        <!-- ======================================================= -->
+        <LinearLayout
+            android:id="@+id/viewDetailMore"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:gravity="center_vertical"
+                android:paddingHorizontal="12dp">
+
+                <TextView
+                    android:id="@+id/btnMoreBack"
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:text="‹"
+                    android:textColor="@color/nn_text_primary"
+                    android:textSize="26sp"
+    android:background="?attr/selectableItemBackground"/>
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:gravity="center"
+                    android:paddingEnd="36dp"
+                    android:text="更多工具"
+                    android:textColor="@color/nn_text_primary"
+                    android:textSize="17sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginHorizontal="16dp"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_light_card_12"
+                android:orientation="vertical">
+
+                <LinearLayout android:id="@+id/moreRowFiles" android:layout_width="match_parent" android:layout_height="56dp" android:clickable="true" android:focusable="true" android:gravity="center_vertical" android:paddingHorizontal="16dp"
+    android:background="?attr/selectableItemBackground">
+                    <ImageView android:layout_width="22dp" android:layout_height="22dp" android:src="@drawable/ic_tool_file_transfer" />
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="14dp" android:layout_weight="1" android:text="文件传输" android:textColor="@color/nn_text_primary" android:textSize="15sp" />
+                    <ImageView android:layout_width="14dp" android:layout_height="14dp" android:src="@drawable/ic_arrow_right_16" android:tint="@color/nn_text_hint" />
+                </LinearLayout>
+                <View android:layout_width="match_parent" android:layout_height="1dp" android:layout_marginStart="52dp" android:background="#F0F2F5" />
+
+                <LinearLayout android:id="@+id/moreRowViewOnly" android:layout_width="match_parent" android:layout_height="56dp" android:clickable="true" android:focusable="true" android:gravity="center_vertical" android:paddingHorizontal="16dp"
+    android:background="?attr/selectableItemBackground">
+                    <ImageView android:layout_width="22dp" android:layout_height="22dp" android:src="@drawable/ic_tool_view_mode" />
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="14dp" android:layout_weight="1" android:text="观看模式" android:textColor="@color/nn_text_primary" android:textSize="15sp" />
+                    <ImageView android:layout_width="14dp" android:layout_height="14dp" android:src="@drawable/ic_arrow_right_16" android:tint="@color/nn_text_hint" />
+                </LinearLayout>
+                <View android:layout_width="match_parent" android:layout_height="1dp" android:layout_marginStart="52dp" android:background="#F0F2F5" />
+
+                <LinearLayout android:id="@+id/moreRowTerminal" android:layout_width="match_parent" android:layout_height="56dp" android:clickable="true" android:focusable="true" android:gravity="center_vertical" android:paddingHorizontal="16dp"
+    android:background="?attr/selectableItemBackground">
+                    <ImageView android:layout_width="22dp" android:layout_height="22dp" android:src="@drawable/ic_tool_terminal" />
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="14dp" android:layout_weight="1" android:text="终端" android:textColor="@color/nn_text_primary" android:textSize="15sp" />
+                    <ImageView android:layout_width="14dp" android:layout_height="14dp" android:src="@drawable/ic_arrow_right_16" android:tint="@color/nn_text_hint" />
+                </LinearLayout>
+                <View android:layout_width="match_parent" android:layout_height="1dp" android:layout_marginStart="52dp" android:background="#F0F2F5" />
+
+                <LinearLayout android:id="@+id/moreRowPrivacy" android:layout_width="match_parent" android:layout_height="56dp" android:clickable="true" android:focusable="true" android:gravity="center_vertical" android:paddingHorizontal="16dp"
+    android:background="?attr/selectableItemBackground">
+                    <ImageView android:layout_width="22dp" android:layout_height="22dp" android:src="@drawable/ic_toolbar_privacy_screen_24" android:tint="@color/nn_text_primary" />
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="14dp" android:layout_weight="1" android:text="被控端防窥黑屏" android:textColor="@color/nn_text_primary" android:textSize="15sp" />
+                    <ImageView android:layout_width="14dp" android:layout_height="14dp" android:src="@drawable/ic_arrow_right_16" android:tint="@color/nn_text_hint" />
+                </LinearLayout>
+                <View android:layout_width="match_parent" android:layout_height="1dp" android:layout_marginStart="52dp" android:background="#F0F2F5" />
+
+                <LinearLayout android:id="@+id/moreRowLock" android:layout_width="match_parent" android:layout_height="56dp" android:clickable="true" android:focusable="true" android:gravity="center_vertical" android:paddingHorizontal="16dp"
+    android:background="?attr/selectableItemBackground">
+                    <ImageView android:layout_width="22dp" android:layout_height="22dp" android:src="@drawable/ic_toolbar_lock_desktop_24" android:tint="@color/nn_text_primary" />
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="14dp" android:layout_weight="1" android:text="锁定电脑屏幕" android:textColor="@color/nn_text_primary" android:textSize="15sp" />
+                    <ImageView android:layout_width="14dp" android:layout_height="14dp" android:src="@drawable/ic_arrow_right_16" android:tint="@color/nn_text_hint" />
+                </LinearLayout>
+                <View android:layout_width="match_parent" android:layout_height="1dp" android:layout_marginStart="52dp" android:background="#F0F2F5" />
+
+                <LinearLayout android:id="@+id/moreRowReboot" android:layout_width="match_parent" android:layout_height="56dp" android:clickable="true" android:focusable="true" android:gravity="center_vertical" android:paddingHorizontal="16dp"
+    android:background="?attr/selectableItemBackground">
+                    <ImageView android:layout_width="22dp" android:layout_height="22dp" android:src="@drawable/ic_tool_reboot" />
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="14dp" android:layout_weight="1" android:text="重启" android:textColor="@color/nn_text_primary" android:textSize="15sp" />
+                    <ImageView android:layout_width="14dp" android:layout_height="14dp" android:src="@drawable/ic_arrow_right_16" android:tint="@color/nn_text_hint" />
+                </LinearLayout>
+                <View android:layout_width="match_parent" android:layout_height="1dp" android:layout_marginStart="52dp" android:background="#F0F2F5" />
+
+                <LinearLayout android:id="@+id/moreRowShutdown" android:layout_width="match_parent" android:layout_height="56dp" android:clickable="true" android:focusable="true" android:gravity="center_vertical" android:paddingHorizontal="16dp"
+    android:background="?attr/selectableItemBackground">
+                    <ImageView android:layout_width="22dp" android:layout_height="22dp" android:src="@drawable/ic_tool_shutdown" />
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="14dp" android:layout_weight="1" android:text="关机" android:textColor="@color/nn_text_primary" android:textSize="15sp" />
+                    <ImageView android:layout_width="14dp" android:layout_height="14dp" android:src="@drawable/ic_arrow_right_16" android:tint="@color/nn_text_hint" />
+                </LinearLayout>
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- ======================================================= -->
+        <!-- 4. 内嵌「远程终端」子页                                    -->
+        <!-- ======================================================= -->
+        <LinearLayout
+            android:id="@+id/viewTerminal"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:gravity="center_vertical"
+                android:paddingHorizontal="12dp">
+
+                <TextView
+                    android:id="@+id/btnTermBack"
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:text="‹"
+                    android:textColor="@color/nn_text_primary"
+                    android:textSize="26sp"
+    android:background="?attr/selectableItemBackground"/>
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="远程终端"
+                    android:textColor="@color/nn_text_primary"
+                    android:textSize="17sp"
+                    android:textStyle="bold" />
+
+                <Button
+                    android:id="@+id/btnTermClear"
+                    android:layout_width="wrap_content"
+                    android:layout_height="32dp"
+                    android:backgroundTint="@color/nn_light_pill"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:text="清屏"
+                    android:textColor="@color/nn_text_primary"
+                    android:textSize="12sp"
+    android:stateListAnimator="@animator/nn_press_scale"/>
+            </LinearLayout>
+
+            <HorizontalScrollView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingHorizontal="14dp"
+                android:scrollbars="none">
+
+                <LinearLayout
+                    android:id="@+id/termShortcutsRow"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:paddingBottom="8dp" />
+            </HorizontalScrollView>
+
+            <ScrollView
+                android:id="@+id/termOutputScroll"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_marginHorizontal="14dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_nn_card"
+                android:padding="12dp">
+
+                <TextView
+                    android:id="@+id/tvTermOutput"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:lineSpacingExtra="3dp"
+                    android:text="PowerShell 远程终端已就绪，点击上方快捷命令或输入指令。\n"
+                    android:textColor="#D7E6FF"
+                    android:textIsSelectable="true"
+                    android:textSize="12sp" />
+            </ScrollView>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:padding="12dp">
+
+                <EditText
+                    android:id="@+id/etTermCmd"
+                    android:layout_width="0dp"
+                    android:layout_height="42dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_light_card_12"
+                    android:hint="输入 PowerShell 命令..."
+                    android:imeOptions="actionSend"
+                    android:paddingHorizontal="12dp"
+                    android:singleLine="true"
+                    android:textColor="@color/nn_text_primary"
+                    android:textColorHint="@color/nn_text_hint"
+                    android:textSize="13sp" />
+
+                <Button
+                    android:id="@+id/btnTermRun"
+                    android:layout_width="wrap_content"
+                    android:layout_height="42dp"
+                    android:layout_marginStart="8dp"
+                    android:backgroundTint="@color/nn_brand_1"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:text="执行"
+                    android:textColor="@color/nn_white"
+                    android:textSize="13sp"
+    android:stateListAnimator="@animator/nn_press_scale"/>
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- ======================================================= -->
+        <!-- 5. 内嵌浅色「文件传输」子页                                -->
+        <!-- ======================================================= -->
+        <LinearLayout
+            android:id="@+id/viewFilesPage"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:gravity="center_vertical"
+                android:paddingHorizontal="12dp">
+
+                <TextView
+                    android:id="@+id/btnFilesBack"
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:text="‹"
+                    android:textColor="@color/nn_text_primary"
+                    android:textSize="26sp"
+    android:background="?attr/selectableItemBackground"/>
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="文件传输"
+                    android:textColor="@color/nn_text_primary"
+                    android:textSize="17sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <HorizontalScrollView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingHorizontal="16dp"
+                android:scrollbars="none">
+
+                <LinearLayout
+                    android:id="@+id/fileShortcutsRow"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:paddingVertical="4dp" />
+            </HorizontalScrollView>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginHorizontal="16dp"
+                android:layout_marginTop="6dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnFileUpDir"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:backgroundTint="@color/nn_light_card"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:text="上级目录"
+                    android:textColor="@color/nn_text_primary"
+                    android:textSize="12sp"
+    android:stateListAnimator="@animator/nn_press_scale"/>
+
+                <Button
+                    android:id="@+id/btnUploadFile"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_marginStart="8dp"
+                    android:layout_weight="1"
+                    android:backgroundTint="@color/nn_brand_1"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:text="上传文件到电脑"
+                    android:textColor="@color/nn_white"
+                    android:textSize="12sp"
+    android:stateListAnimator="@animator/nn_press_scale"/>
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/filePathTv"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginHorizontal="16dp"
+                android:layout_marginTop="8dp"
+                android:ellipsize="middle"
+                android:singleLine="true"
+                android:text="电脑共享目录"
+                android:textColor="@color/nn_text_secondary"
+                android:textSize="11sp" />
+
+            <ListView
+                android:id="@+id/fileListView"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_marginHorizontal="16dp"
+                android:layout_marginTop="8dp"
+                android:layout_marginBottom="12dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_light_card_12"
+                android:divider="#F0F2F5"
+                android:dividerHeight="1dp" />
+        </LinearLayout>
+
+        <!-- ======================================================= -->
+        <!-- 6. 一级 Tab2：远程协助   -->
+        <!-- ======================================================= -->
+        <ScrollView
+            android:id="@+id/tabAssist"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scrollbars="none"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingHorizontal="16dp"
+                android:paddingTop="14dp"
+                android:paddingBottom="24dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="远程协助"
+                    android:textColor="@color/nn_text_primary"
+                    android:textSize="22sp"
+                    android:textStyle="bold" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:background="@drawable/bg_light_card_12"
+                    android:orientation="vertical"
+                    android:padding="18dp">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="远控伙伴设备"
+                        android:textColor="@color/nn_text_primary"
+                        android:textSize="17sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:text="通过目标设备的【IP 地址】及【连接密钥】启动远程控制"
+                        android:textColor="@color/nn_text_secondary"
+                        android:textSize="13sp" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="16dp"
+                        android:text="伙伴设备地址"
+                        android:textColor="@color/nn_text_primary"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <EditText
+                        android:id="@+id/etAssistIp"
+                        android:layout_width="match_parent"
+                        android:layout_height="46dp"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_light_input"
+                        android:hint="请输入设备 IP（留空连接已绑定主机）"
+                        android:paddingHorizontal="14dp"
+                        android:singleLine="true"
+                        android:textColor="@color/nn_text_primary"
+                        android:textColorHint="@color/nn_text_hint"
+                        android:textSize="14sp" />
+
+                    <EditText
+                        android:id="@+id/etAssistToken"
+                        android:layout_width="match_parent"
+                        android:layout_height="46dp"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_light_input"
+                        android:hint="访问密钥"
+                        android:paddingHorizontal="14dp"
+                        android:singleLine="true"
+                        android:textColor="@color/nn_text_primary"
+                        android:textColorHint="@color/nn_text_hint"
+                        android:textSize="14sp" />
+
+                    <Button
+                        android:id="@+id/btnAssistConnect"
+                        android:layout_width="match_parent"
+                        android:layout_height="46dp"
+                        android:layout_marginTop="16dp"
+                        android:backgroundTint="@color/nn_brand_1"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        android:text="开始远控"
+                        android:textColor="@color/nn_white"
+                        android:textSize="15sp"
+    android:stateListAnimator="@animator/nn_press_scale"/>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="16dp"
+                        android:gravity="center"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/btnRunDiag"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:paddingHorizontal="16dp"
+                            android:paddingVertical="4dp"
+                            android:text="网络状态检测"
+                            android:textColor="@color/nn_brand_1"
+                            android:textSize="13sp"
+    android:background="?attr/selectableItemBackground"/>
+
+                        <View
+                            android:layout_width="1dp"
+                            android:layout_height="14dp"
+                            android:background="#DFE3EA" />
+
+                        <TextView
+                            android:id="@+id/btnCopyWebUrl"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:paddingHorizontal="16dp"
+                            android:paddingVertical="4dp"
+                            android:text="复制网页版链接"
+                            android:textColor="@color/nn_brand_1"
+                            android:textSize="13sp"
+    android:background="?attr/selectableItemBackground"/>
+                    </LinearLayout>
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_light_card_12"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="连接诊断详情"
+                        android:textColor="@color/nn_text_primary"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvDiagLog"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_light_input"
+                        android:lineSpacingExtra="4dp"
+                        android:padding="12dp"
+                        android:text="正在检查连接状态..."
+                        android:textColor="@color/nn_text_secondary"
+                        android:textSize="12sp" />
+                </LinearLayout>
+            </LinearLayout>
+        </ScrollView>
+
+        <!-- ======================================================= -->
+        <!-- 7. 一级 Tab3：我的         -->
+        <!-- ======================================================= -->
+        <ScrollView
+            android:id="@+id/tabSettings"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scrollbars="none"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingHorizontal="16dp"
+                android:paddingTop="18dp"
+                android:paddingBottom="28dp">
+
+                <!-- 顶部资料头 -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingVertical="8dp">
+
+                    <FrameLayout
+                        android:layout_width="56dp"
+                        android:layout_height="56dp"
+                        android:background="@drawable/bg_nn_circle_btn"
+                        android:backgroundTint="@color/nn_brand_1">
+
+                        <ImageView
+                            android:layout_width="28dp"
+                            android:layout_height="28dp"
+                            android:layout_gravity="center"
+                            android:src="@drawable/ic_home_mine_selected"
+                            android:tint="@color/nn_white" />
+                    </FrameLayout>
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="14dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:id="@+id/mineHostBadge"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="nn远程"
+                            android:textColor="@color/nn_text_primary"
+                            android:textSize="19sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/mineSubTitle"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:text="点击下方调整操控与画质偏好"
+                            android:textColor="@color/nn_text_secondary"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <ImageView
+                        android:id="@+id/mineQuickFilesIcon"
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:src="@drawable/ic_home_profile_scan" />
+                </LinearLayout>
+
+                <!-- 快捷入口卡 -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:background="@drawable/bg_light_card_12"
+                    android:orientation="vertical">
+
+                    <LinearLayout android:id="@+id/mineRowFiles" android:layout_width="match_parent" android:layout_height="54dp" android:clickable="true" android:focusable="true" android:gravity="center_vertical" android:paddingHorizontal="16dp"
+    android:background="?attr/selectableItemBackground">
+                        <ImageView android:layout_width="20dp" android:layout_height="20dp" android:src="@drawable/ic_home_profile_file" />
+                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="12dp" android:layout_weight="1" android:text="已接收文件与电脑目录" android:textColor="@color/nn_text_primary" android:textSize="14sp" />
+                        <ImageView android:layout_width="14dp" android:layout_height="14dp" android:src="@drawable/ic_arrow_right_16" android:tint="@color/nn_text_hint" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- 偏好设置白卡 -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_light_card_12"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="操控与画面偏好"
+                        android:textColor="@color/nn_text_primary"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+
+                    <RadioGroup
+                        android:id="@+id/rgMode"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="horizontal">
+
+                        <RadioButton
+                            android:id="@+id/rbTouch"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="屏幕触控"
+                            android:textColor="@color/nn_text_primary"
+                            android:textSize="13sp" />
+
+                        <RadioButton
+                            android:id="@+id/rbPointer"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="20dp"
+                            android:text="鼠标指针"
+                            android:textColor="@color/nn_text_primary"
+                            android:textSize="13sp" />
+                    </RadioGroup>
+
+                    <TextView
+                        android:id="@+id/tvSensLabel"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="指针移动灵敏度: 1.35x"
+                        android:textColor="@color/nn_text_secondary"
+                        android:textSize="12sp" />
+
+                    <SeekBar
+                        android:id="@+id/sbSensitivity"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:max="25"
+                        android:minHeight="44dp"
+                        android:thumbTint="@color/nn_brand_1"
+                        android:progressTint="@color/nn_brand_1"
+                        android:progressBackgroundTint="#C9CDD4" />
+
+                    <Switch android:id="@+id/swPreferPortrait" android:layout_width="match_parent" android:layout_height="42dp" android:text="强制以竖屏方式进入桌面" android:textColor="@color/nn_text_primary" android:textSize="13sp" />
+                    <Switch android:id="@+id/swPinchZoom" android:layout_width="match_parent" android:layout_height="42dp" android:text="双指捏合缩放画面" android:textColor="@color/nn_text_primary" android:textSize="13sp" />
+                    <Switch android:id="@+id/swScrollFollow" android:layout_width="match_parent" android:layout_height="42dp" android:text="双指滚轮方向跟随手指" android:textColor="@color/nn_text_primary" android:textSize="13sp" />
+                    <Switch android:id="@+id/swClickVibrate" android:layout_width="match_parent" android:layout_height="42dp" android:text="操作震动反馈" android:textColor="@color/nn_text_primary" android:textSize="13sp" />
+                    <Switch android:id="@+id/swAutoAdapt" android:layout_width="match_parent" android:layout_height="42dp" android:text="进入桌面适配手机分辨率" android:textColor="@color/nn_text_primary" android:textSize="13sp" />
+                    <Switch android:id="@+id/swDefaultHud" android:layout_width="match_parent" android:layout_height="42dp" android:text="常驻显示网络状态统计" android:textColor="@color/nn_text_primary" android:textSize="13sp" />
+                    <Switch android:id="@+id/swAutoLockExit" android:layout_width="match_parent" android:layout_height="42dp" android:text="远程结束后锁定电脑" android:textColor="@color/nn_text_primary" android:textSize="13sp" />
+                    <Switch android:id="@+id/swAutoHideTb" android:layout_width="match_parent" android:layout_height="42dp" android:text="自动隐藏底部/侧边常驻工具栏" android:textColor="@color/nn_text_primary" android:textSize="13sp" />
+                </LinearLayout>
+
+                <!-- 按键替代 + 高级连接 -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_light_card_12"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="按键与连接配置"
+                        android:textColor="@color/nn_text_primary"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+
+                    <Switch android:id="@+id/swRightCtrlWin" android:layout_width="match_parent" android:layout_height="40dp" android:layout_marginTop="6dp" android:text="右 Ctrl 替代为 Win 键" android:textColor="@color/nn_text_primary" android:textSize="13sp" />
+                    <Switch android:id="@+id/swRightAltEsc" android:layout_width="match_parent" android:layout_height="40dp" android:text="右 Alt 替代为 Esc 键" android:textColor="@color/nn_text_primary" android:textSize="13sp" />
+                    <Switch android:id="@+id/swCapsTab" android:layout_width="match_parent" android:layout_height="40dp" android:text="CapsLock 替代为 Tab 键" android:textColor="@color/nn_text_primary" android:textSize="13sp" />
+
+                    <RadioGroup
+                        android:id="@+id/rgEngine"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="horizontal">
+
+                        <RadioButton android:id="@+id/rbEngineAuto" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="自动优选" android:textColor="@color/nn_text_primary" android:textSize="12sp" />
+                        <RadioButton android:id="@+id/rbEngineSunshine" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="8dp" android:text="局域网硬件流" android:textColor="@color/nn_text_primary" android:textSize="12sp" />
+                        <RadioButton android:id="@+id/rbEngineWebRtc" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="8dp" android:text="通用流畅流" android:textColor="@color/nn_text_primary" android:textSize="12sp" />
+                    </RadioGroup>
+
+                    <EditText
+                        android:id="@+id/etCustomHost"
+                        android:layout_width="match_parent"
+                        android:layout_height="42dp"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_light_input"
+                        android:hint="指定主机 IP（可留空自动识别）"
+                        android:paddingHorizontal="12dp"
+                        android:singleLine="true"
+                        android:textColor="@color/nn_text_primary"
+                        android:textColorHint="@color/nn_text_hint"
+                        android:textSize="13sp" />
+
+                    <EditText
+                        android:id="@+id/etCustomToken"
+                        android:layout_width="match_parent"
+                        android:layout_height="42dp"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_light_input"
+                        android:hint="粘贴电脑端配对码（nn1:…）或连接密钥"
+                        android:paddingHorizontal="12dp"
+                        android:singleLine="true"
+                        android:textColor="@color/nn_text_primary"
+                        android:textColorHint="@color/nn_text_hint"
+                        android:textSize="12sp" />
+
+                    <Button
+                        android:id="@+id/btnSaveSettings"
+                        android:layout_width="match_parent"
+                        android:layout_height="44dp"
+                        android:layout_marginTop="14dp"
+                        android:backgroundTint="@color/nn_brand_1"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        android:text="保存设置"
+                        android:textColor="@color/nn_white"
+                        android:textSize="14sp"
+    android:stateListAnimator="@animator/nn_press_scale"/>
+                </LinearLayout>
+            </LinearLayout>
+        </ScrollView>
+    </FrameLayout>
+
+    <!-- 底部纯白 3-Tab 导航栏 -->
+    <LinearLayout
+        android:id="@+id/bottomNavContainer"
+        android:layout_width="match_parent"
+        android:layout_height="58dp"
+        android:background="@color/nn_light_card"
+        android:orientation="vertical">
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="#EAECEF" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="horizontal">
+
+            <LinearLayout
+                android:id="@+id/navDevice"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:orientation="vertical"
+    android:background="?attr/selectableItemBackground">
+
+                <ImageView
+                    android:id="@+id/navDeviceIcon"
+                    android:layout_width="24dp"
+                    android:layout_height="24dp"
+                    android:src="@drawable/ic_home_device_selected" />
+
+                <TextView
+                    android:id="@+id/navDeviceText"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:maxLines="1"
+                    android:text="我的设备"
+                    android:textColor="@color/nn_brand_1"
+                    android:textSize="11sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/navAssist"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:orientation="vertical"
+    android:background="?attr/selectableItemBackground">
+
+                <ImageView
+                    android:id="@+id/navAssistIcon"
+                    android:layout_width="24dp"
+                    android:layout_height="24dp"
+                    android:src="@drawable/ic_home_assist_normal" />
+
+                <TextView
+                    android:id="@+id/navAssistText"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:maxLines="1"
+                    android:text="远程协助"
+                    android:textColor="@color/nn_text_secondary"
+                    android:textSize="11sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/navSettings"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:orientation="vertical"
+    android:background="?attr/selectableItemBackground">
+
+                <ImageView
+                    android:id="@+id/navSettingsIcon"
+                    android:layout_width="24dp"
+                    android:layout_height="24dp"
+                    android:src="@drawable/ic_home_mine_normal" />
+
+                <TextView
+                    android:id="@+id/navSettingsText"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:maxLines="1"
+                    android:text="我的"
+                    android:textColor="@color/nn_text_secondary"
+                    android:textSize="11sp" />
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

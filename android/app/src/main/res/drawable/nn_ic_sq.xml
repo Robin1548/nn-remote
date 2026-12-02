@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Lucide "expand" (ISC License) - converted by scripts/icons/lucide2vd.py -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M21,21l-6,-6m6,6v-4.8m0,4.8h-4.8M3,16.2V21m0,0h4.8M3,21l6,-6M21,7.8V3m0,0h-4.8M21,3l-6,6M3,7.8V3m0,0h4.8M3,3l6,6"
+        android:fillColor="#00000000"
+        android:strokeColor="#FF8A8D91"
+        android:strokeWidth="1.75"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>
