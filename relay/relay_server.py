@@ -211,7 +211,8 @@ async def ws_recv_frame(reader):
 
 def _check_ws_auth(headers: dict, query: dict) -> bool:
     tok = (headers.get("x-nn-token", "") or query.get("token", [""])[0]).strip()
-    return bool(AGENT_TOKEN) and secrets.compare_digest(tok, AGENT_TOKEN)
+    # 按字节比较：compare_digest 遇到含非 ASCII 字符的 str 会抛 TypeError
+    return bool(AGENT_TOKEN) and bool(tok) and secrets.compare_digest(tok.encode("utf-8"), AGENT_TOKEN.encode("utf-8"))
 
 
 async def _upgrade_ws(writer: asyncio.StreamWriter, headers: dict) -> None:
@@ -266,7 +267,7 @@ async def _request_stream_keyframe_throttled() -> None:
         pass
 
 
-async def handle_ws_host(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, headers: dict, query: dict):
+async def handle_ws_host(reader, writer: asyncio.StreamWriter, headers: dict, query: dict):
     global host_ws, host_meta
     if not _check_ws_auth(headers, query):
         writer.write(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 12\r\n\r\nUnauthorized")

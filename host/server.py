@@ -68,7 +68,10 @@ nn_config.ensure_tls_certs()
 
 
 def _is_valid_token(supplied: Optional[str]) -> bool:
-    return bool(supplied) and bool(API_TOKEN) and secrets.compare_digest(supplied, API_TOKEN)
+    # 按字节比较：compare_digest 遇到含非 ASCII 字符的 str 会抛 TypeError（变成 500 而不是 401）
+    return bool(supplied) and bool(API_TOKEN) and secrets.compare_digest(
+        supplied.encode("utf-8"), API_TOKEN.encode("utf-8")
+    )
 
 
 def verify_token(
@@ -152,45 +155,58 @@ def _boost_host_process_priority() -> None:
         pass
 
 
-_PAIR_PRINTED = False
-_TLS_WARN_PRINTED = False
+# HTTP / HTTPS 两个 uvicorn 服务共用同一个 app，lifespan 会进入两次。
+# 共享的后台服务（P2P、输入法监听、中继连接）只能启动一份：中继看到同一主机的
+# 第二条连接会关掉旧连接，两份连接会互相顶替、反复重连。所以用引用计数，
+# 第一个进入时启动，最后一个退出时停止。
+_LIFESPAN_REFS = 0
+_RELAY_TASKS: list = []
+
+
+def _relay_tls_ready() -> bool:
+    """检查中继 TLS 配置。配置有误时只禁用中继，不影响局域网直连。"""
+    try:
+        _, verified = nn_config.build_relay_ssl_context(CFG["relay"])
+    except Exception as e:
+        print(f"[nn] 中继 TLS 配置有误，已跳过中继连接（局域网直连不受影响）：{e}", flush=True)
+        return False
+    if not verified:
+        print(
+            "[nn] 提示：中继 TLS 证书校验未开启（兼容自签证书）。"
+            "建议在 host/config.json 中配置 relay.ca_file 钉扎自签证书，或使用域名证书并设置 relay.insecure_tls=false。",
+            flush=True,
+        )
+    return True
 
 
 @asynccontextmanager
 async def lifespan(app_inst: FastAPI):
-    global _MAIN_LOOP, _PAIR_PRINTED, _TLS_WARN_PRINTED
-    _boost_host_process_priority()
-    _MAIN_LOOP = asyncio.get_running_loop()
-    udp_p2p.p2p_server.start(API_TOKEN, STUN_HOST, STUN_PORT)
-    if not _PAIR_PRINTED:
-        # HTTP / HTTPS 两个服务共用这个 lifespan，只打印一次
-        _PAIR_PRINTED = True
+    global _MAIN_LOOP, _LIFESPAN_REFS
+    _LIFESPAN_REFS += 1
+    if _LIFESPAN_REFS == 1:
+        _boost_host_process_priority()
+        _MAIN_LOOP = asyncio.get_running_loop()
+        udp_p2p.p2p_server.start(API_TOKEN, STUN_HOST, STUN_PORT)
         print("[nn] 配对码（在手机 App「我的 → 设置」的密钥框里粘贴，含访问令牌，勿外传）：\n"
               + nn_config.pair_code(API_TOKEN), flush=True)
-    win_ime_watch.ime_watcher.configure(
-        rect_provider=lambda: webrtc_stream.rtc_manager._get_display_rect(None),
-        cursor_provider=webrtc_stream.get_cursor_shape,
-    )
-    win_ime_watch.ime_watcher.add_listener(_broadcast_server_event)
-    win_ime_watch.ime_watcher.start()
-    relay_tasks = []
-    if RELAY_HOST:
-        _, tls_verified = nn_config.build_relay_ssl_context(CFG["relay"])
-        if not tls_verified and not _TLS_WARN_PRINTED:
-            _TLS_WARN_PRINTED = True
-            print(
-                "[nn] 提示：中继 TLS 证书校验未开启（兼容自签证书）。"
-                "建议在 host/config.json 中配置 relay.ca_file 钉扎自签证书，或使用域名证书并设置 relay.insecure_tls=false。",
-                flush=True,
-            )
-        relay_tasks = [asyncio.create_task(relay_bridge_loop()), asyncio.create_task(relay_stream_loop())]
+        win_ime_watch.ime_watcher.configure(
+            rect_provider=lambda: webrtc_stream.rtc_manager._get_display_rect(None),
+            cursor_provider=webrtc_stream.get_cursor_shape,
+        )
+        win_ime_watch.ime_watcher.add_listener(_broadcast_server_event)
+        win_ime_watch.ime_watcher.start()
+        if RELAY_HOST and _relay_tls_ready():
+            _RELAY_TASKS[:] = [asyncio.create_task(relay_bridge_loop()), asyncio.create_task(relay_stream_loop())]
     try:
         yield
     finally:
-        win_ime_watch.ime_watcher.stop()
-        for t in relay_tasks:
-            t.cancel()
-        udp_p2p.p2p_server.stop()
+        _LIFESPAN_REFS -= 1
+        if _LIFESPAN_REFS == 0:
+            win_ime_watch.ime_watcher.stop()
+            for t in _RELAY_TASKS:
+                t.cancel()
+            _RELAY_TASKS.clear()
+            udp_p2p.p2p_server.stop()
 
 
 app = FastAPI(title="NN-Remote Host Agent", version="1.0.0", lifespan=lifespan)

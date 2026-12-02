@@ -173,6 +173,16 @@ class TestRelayServer(unittest.IsolatedAsyncioTestCase):
         raw_resp = b"".join(writer.chunks)
         self.assertTrue(raw_resp.startswith(b"HTTP/1.1 401 Unauthorized"))
 
+    async def test_non_ascii_token_is_rejected_not_crashing(self):
+        # compare_digest 对含非 ASCII 字符的 str 会抛 TypeError；必须按字节比较并返回 401
+        self.assertFalse(relay_server._check_ws_auth({"x-nn-token": "令牌"}, {}))
+        self.assertFalse(relay_server._check_ws_auth({}, {"token": ["tést"]}))
+        self.assertTrue(relay_server._check_ws_auth({"x-nn-token": "test-secret-token"}, {}))
+        reader = asyncio.StreamReader()
+        writer = _FakeWriter()
+        await relay_server.handle_nn_http("GET", "/nn/api/health", {"x-nn-token": "令牌"}, b"", reader, writer)
+        self.assertTrue(b"".join(writer.chunks).startswith(b"HTTP/1.1 401 Unauthorized"))
+
 
 if __name__ == "__main__":
     unittest.main()
