@@ -45,4 +45,13 @@ node --test ohos/tests/client.test.mjs ohos/tests/share-viewer.test.mjs  # Node.
 python -m unittest discover -s tests
 ```
 
+开鸿开始共享后，把「复制 Windows 链接」得到的链接放在 Windows 剪贴板。在仓库根目录用 PowerShell 7 跑实机重连验收：
+
+```powershell
+pwsh -File ohos/tests/verify-share-stream.ps1 -Rounds 20
+pwsh -File ohos/tests/verify-share-stream.ps1 -UntilFailure
+```
+
+每轮重新连接视频 WebSocket，读取完整帧，校验 NNF2 帧头和 JPEG 解码后的像素尺寸。默认要求 1920 × 1080，可用 `-Width` 和 `-Height` 改为预期尺寸。`-UntilFailure` 会循环到首个失败或按 `Ctrl+C` 停止。脚本不输出配对密钥，不发送键鼠事件。静止画面可能多轮返回同一帧；首帧时间是从发起连接到收到完整帧的用时，不能用于判断浏览器渲染、动态帧率或键鼠延迟。
+
 测试覆盖配对解析、STUN 事务和来源校验、分片乱序、XOR 恢复、NACK、关键帧恢复、IPv6 和 IPv4 候选切换、渲染首帧门控、输入坐标以及断开键鼠释放。验证跨网时，请让 Windows 和开鸿接入不同的互联网网络，观察「UDP P2P · IPv6」「UDP P2P · 跨网」或「HTTPS 中继」的实际线路，并验证画面、拖动、键盘和输入法。代码测试和打包不代表已经测得穿透率、画面延迟或键鼠延迟。
