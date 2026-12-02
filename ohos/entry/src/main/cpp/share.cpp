@@ -33,6 +33,7 @@ using Socket = httplib::ws::WebSocket;
 using namespace std::chrono_literals;
 constexpr int PORT = 48080;
 constexpr int FPS = 15;
+constexpr int MAX_FRAME_EDGE = 1920;
 constexpr size_t HEADER = 26;
 constexpr size_t MAX_JPEG = 2 * 1024 * 1024;
 constexpr int STARTING = 1;
@@ -277,8 +278,9 @@ private:
         if (now - lastEncode_ < (viewers_ > 0 ? 1000ms / FPS : 450ms)) return false;
         lastEncode_ = now;
         const auto longest = std::max(w, h);
-        const auto outW = std::max(1, w * std::min(1024, longest) / longest);
-        const auto outH = std::max(1, h * std::min(1024, longest) / longest);
+        const auto limited = std::min(MAX_FRAME_EDGE, longest);
+        const auto outW = std::max(1, w * limited / longest);
+        const auto outH = std::max(1, h * limited / longest);
         width_ = w;
         height_ = h;
         captureWidth_ = outW;
@@ -290,15 +292,24 @@ private:
             pending_.width = outW;
             pending_.height = outH;
             pending_.bytes.resize(static_cast<size_t>(outW) * outH * 4);
-            for (int y = 0; y < outH; ++y) {
-                auto *dest = pending_.bytes.data() + static_cast<size_t>(y) * outW * 4;
-                const auto *row = rgbx + static_cast<size_t>(y * h / outH) * w * 4;
-                for (int x = 0; x < outW; ++x, dest += 4) {
-                    const auto *src = row + (x * w / outW) * 4;
-                    dest[0] = src[0];
-                    dest[1] = src[1];
-                    dest[2] = src[2];
-                    dest[3] = 255;
+            const auto copyPixel = [](uint8_t *dest, const uint8_t *src) {
+                dest[0] = src[0];
+                dest[1] = src[1];
+                dest[2] = src[2];
+                dest[3] = 255; // VNC's fourth byte is padding, not alpha.
+            };
+            auto *dest = pending_.bytes.data();
+            if (outW == w && outH == h) {
+                // Copy at native resolution without per-pixel resampling.
+                for (size_t i = 0; i < pending_.bytes.size(); i += 4) {
+                    copyPixel(dest + i, rgbx + i);
+                }
+            } else {
+                for (int y = 0; y < outH; ++y) {
+                    const auto *row = rgbx + static_cast<size_t>(y * h / outH) * w * 4;
+                    for (int x = 0; x < outW; ++x, dest += 4) {
+                        copyPixel(dest, row + (x * w / outW) * 4);
+                    }
                 }
             }
             rawReady_ = true;
