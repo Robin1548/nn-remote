@@ -1,11 +1,11 @@
 #include "share.h"
 #include "share_input.h"
+#include "share_vnc.h"
 #include "web_assets.h"
 
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <net/if.h>
-#include <native_buffer/native_buffer.h>
 #include <sys/random.h>
 #include <algorithm>
 #include <array>
@@ -17,11 +17,10 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 #include <multimedia/image_framework/image/image_packer_native.h>
 #include <multimedia/image_framework/image/pixelmap_native.h>
-#include <multimedia/player_framework/native_avbuffer.h>
-#include <multimedia/player_framework/native_avscreen_capture.h>
 #include <httplib.h>
 #include <nlohmann/json.hpp>
 
@@ -108,23 +107,22 @@ struct Frame {
     std::string packet;
 };
 
+struct RgbaFrame {
+    int width = 0, height = 0;
+    std::vector<uint8_t> bytes;
+};
+
 class Share {
 public:
     ~Share() { Stop(); }
 
-    int Start(int displayWidth, int displayHeight)
+    int Start(std::string password)
     {
         Stop();
-        if (displayWidth < 64 || displayHeight < 64 || displayWidth > 16384 || displayHeight > 16384) return -1;
         networks_ = LocalNetworks();
         if (networks_.empty()) return -2;
         token_ = NewToken();
         if (token_.empty()) return -3;
-        width_ = displayWidth;
-        height_ = displayHeight;
-        double scale = std::min(1.0, 1024.0 / std::max(width_, height_));
-        captureWidth_ = std::max(2, static_cast<int>(width_ * scale) & ~1);
-        captureHeight_ = std::max(2, static_cast<int>(height_ * scale) & ~1);
         server_ = std::make_unique<httplib::Server>();
         ConfigureHttp();
         if (!server_->bind_to_port("0.0.0.0", PORT)) {
@@ -133,38 +131,17 @@ public:
         }
         error_ = 0;
         frameError_ = 0;
-        captureVisible_ = true;
-        fullScreen_ = true;
+        frameStage_ = 0;
         phase_ = STARTING;
         running_ = true;
         serving_ = std::thread([this]() {
             server_->listen_after_bind();
             if (running_) CaptureEnded(-5);
         });
-        capture_ = OH_AVScreenCapture_Create();
-        if (!capture_) { Stop(); return -6; }
-        auto code = OH_AVScreenCapture_SetStateCallback(capture_, OnState, this);
-        if (code == AV_SCREEN_CAPTURE_ERR_OK) code = OH_AVScreenCapture_SetErrorCallback(capture_, OnError, this);
-        if (code == AV_SCREEN_CAPTURE_ERR_OK) code = OH_AVScreenCapture_SetDataCallback(capture_, OnData, this);
-        if (code == AV_SCREEN_CAPTURE_ERR_OK) {
-            code = OH_AVScreenCapture_SetCaptureContentChangedCallback(capture_, OnContent, this);
-        }
-        OH_AVScreenCaptureConfig config{};
-        config.captureMode = OH_CAPTURE_HOME_SCREEN;
-        config.dataType = OH_ORIGINAL_STREAM;
-        config.videoInfo.videoCapInfo.videoFrameWidth = captureWidth_;
-        config.videoInfo.videoCapInfo.videoFrameHeight = captureHeight_;
-        config.videoInfo.videoCapInfo.videoSource = OH_VIDEO_SOURCE_SURFACE_RGBA;
-        if (code == AV_SCREEN_CAPTURE_ERR_OK) code = OH_AVScreenCapture_Init(capture_, config);
-        if (code == AV_SCREEN_CAPTURE_ERR_OK) code = OH_AVScreenCapture_SetMicrophoneEnabled(capture_, false);
-        if (code == AV_SCREEN_CAPTURE_ERR_OK) {
-            OH_AVScreenCapture_SetMaxVideoFrameRate(capture_, FPS);
-            // Clients render the local pointer. Avoid baking a second cursor into the video.
-            OH_AVScreenCapture_ShowCursor(capture_, false);
-            code = OH_AVScreenCapture_StartScreenCapture(capture_);
-        }
-        if (code != AV_SCREEN_CAPTURE_ERR_OK) Stop();
-        return code;
+        encoding_ = std::thread([this] { EncodeLoop(); });
+        vnc_.Start(std::move(password), [this](const uint8_t *rgbx, int w, int h) { return QueueFrame(rgbx, w, h); },
+            [this](int error) { CaptureEnded(error); });
+        return 0;
     }
 
     void Stop()
@@ -173,23 +150,24 @@ public:
         phase_ = 0;
         ForgetFrame();
         {
-            std::lock_guard lock(inputMutex_);
-            input_.Revoke();
+            std::lock_guard lock(rawMutex_);
+            rawReady_ = false;
         }
+        rawChanged_.notify_all();
+        RevokeInput();
         if (server_) server_->stop();
-        if (capture_) {
-            OH_AVScreenCapture_StopScreenCapture(capture_);
-            OH_AVScreenCapture_Release(capture_);
-            capture_ = nullptr;
-        }
+        vnc_.Stop();
+        if (encoding_.joinable()) encoding_.join();
         if (serving_.joinable()) serving_.join();
+        pending_ = {};
+        rawReady_ = false;
         server_.reset();
         token_.clear();
         networks_.clear();
         lastEncode_ = {};
         seq_ = 0;
-        error_ = 0;
-        frameError_ = 0;
+        width_ = height_ = captureWidth_ = 0;
+        error_ = frameError_ = frameStage_ = 0;
     }
 
     int AllowInput()
@@ -211,7 +189,7 @@ public:
         std::lock_guard lock(inputMutex_);
         return {{"phase", phase_.load()}, {"error", error_.load()}, {"frameError", frameError_.load()},
             {"hasFrame", hasFrame}, {"controller", controller_.load()}, {"input", input_.Status()},
-            {"fullScreen", fullScreen_.load() && captureVisible_.load()}};
+            {"frameStage", frameStage_.load()}};
     }
 
     Json StartResult(int code) const
@@ -250,13 +228,13 @@ private:
 
     bool CanControl() const
     {
-        return running_ && controller_ && phase_ == LIVE && captureVisible_ && fullScreen_ && hasFrame_;
+        return running_ && controller_ && phase_ == LIVE && hasFrame_;
     }
 
     std::shared_ptr<const Frame> CurrentFrame()
     {
         std::lock_guard lock(frameMutex_);
-        return phase_ == LIVE && captureVisible_ ? frame_ : nullptr;
+        return phase_ == LIVE ? frame_ : nullptr;
     }
 
     std::shared_ptr<const Frame> WaitFrame(uint32_t seq)
@@ -265,7 +243,7 @@ private:
         frameChanged_.wait_for(lock, 200ms, [&]() {
             return !running_ || phase_ == ENDED || (frame_ && frame_->seq != seq);
         });
-        if (!running_ || phase_ != LIVE || !captureVisible_ || !frame_ || frame_->seq == seq) return nullptr;
+        if (!running_ || phase_ != LIVE || !frame_ || frame_->seq == seq) return nullptr;
         return frame_;
     }
 
@@ -283,130 +261,121 @@ private:
     {
         if (!running_) return;
         error_ = error;
-        phase_ = ENDED;
+        {
+            std::lock_guard lock(rawMutex_);
+            phase_ = ENDED;
+        }
+        rawChanged_.notify_all();
         ForgetFrame();
+        RevokeInput();
     }
 
-    static void OnState(OH_AVScreenCapture *, OH_AVScreenCaptureStateCode state, void *data)
+    bool QueueFrame(const uint8_t *rgbx, int w, int h)
     {
-        auto &self = *static_cast<Share *>(data);
-        if (!self.running_) return;
-        switch (state) {
-            case OH_SCREEN_CAPTURE_STATE_STARTED: {
-                int expected = STARTING;
-                self.phase_.compare_exchange_strong(expected, LIVE);
-                break;
-            }
-            case OH_SCREEN_CAPTURE_STATE_ENTER_PRIVATE_SCENE:
-                self.captureVisible_ = false;
-                self.ForgetFrame();
-                break;
-            case OH_SCREEN_CAPTURE_STATE_EXIT_PRIVATE_SCENE:
-                self.captureVisible_ = true;
-                break;
-            case OH_SCREEN_CAPTURE_STATE_CANCELED:
-            case OH_SCREEN_CAPTURE_STATE_STOPPED_BY_USER:
-            case OH_SCREEN_CAPTURE_STATE_INTERRUPTED_BY_OTHER:
-            case OH_SCREEN_CAPTURE_STATE_STOPPED_BY_CALL:
-            case OH_SCREEN_CAPTURE_STATE_STOPPED_BY_USER_SWITCHES:
-                self.CaptureEnded(100 + state);
-                break;
-            default:
-                break;
-        }
-    }
-
-    static void OnError(OH_AVScreenCapture *, int32_t error, void *data)
-    {
-        static_cast<Share *>(data)->CaptureEnded(error);
-    }
-
-    static void OnContent(OH_AVScreenCapture *, OH_AVScreenCaptureContentChangedEvent event,
-        OH_Rect *area, void *data)
-    {
-        auto &self = *static_cast<Share *>(data);
-        if (!self.running_) return;
-        if (event == OH_SCREEN_CAPTURE_CONTENT_UNAVAILABLE) {
-            self.CaptureEnded(110);
-            return;
-        }
-        self.captureVisible_ = event == OH_SCREEN_CAPTURE_CONTENT_VISIBLE;
-        if (area && area->width && area->height) {
-            // An app/window or a cropped capture doesn't map to full-display input coordinates.
-            self.fullScreen_ = (area->x == 0 && area->y == 0 &&
-                ((area->width == self.width_ && area->height == self.height_) ||
-                 (area->width == self.captureWidth_ && area->height == self.captureHeight_)));
-        }
-        if (!self.captureVisible_) self.ForgetFrame();
-    }
-
-    static void OnData(OH_AVScreenCapture *, OH_AVBuffer *buffer, OH_AVScreenCaptureBufferType type,
-        int64_t, void *data)
-    {
-        if (type != OH_SCREEN_CAPTURE_BUFFERTYPE_VIDEO || !buffer) return;
-        static_cast<Share *>(data)->Encode(buffer);
-    }
-
-    void Encode(OH_AVBuffer *buffer)
-    {
-        if (phase_ != LIVE || !captureVisible_) return;
-        std::unique_lock lock(encodeMutex_, std::try_to_lock);
-        if (!lock.owns_lock()) return;
+        if (!running_ || phase_ == ENDED) return false;
         const auto now = Clock::now();
-        if (now - lastEncode_ < (viewers_ > 0 ? 1000ms / FPS : 450ms)) return;
+        if (now - lastEncode_ < (viewers_ > 0 ? 1000ms / FPS : 450ms)) return false;
         lastEncode_ = now;
-        auto *native = OH_AVBuffer_GetNativeBuffer(buffer);
+        const auto longest = std::max(w, h);
+        const auto outW = std::max(1, w * std::min(1024, longest) / longest);
+        const auto outH = std::max(1, h * std::min(1024, longest) / longest);
+        width_ = w;
+        height_ = h;
+        captureWidth_ = outW;
+        int expected = STARTING;
+        phase_.compare_exchange_strong(expected, LIVE);
+        {
+            // One waiting frame. A slower encoder always picks up the newest capture.
+            std::lock_guard lock(rawMutex_);
+            pending_.width = outW;
+            pending_.height = outH;
+            pending_.bytes.resize(static_cast<size_t>(outW) * outH * 4);
+            for (int y = 0; y < outH; ++y) {
+                auto *dest = pending_.bytes.data() + static_cast<size_t>(y) * outW * 4;
+                const auto *row = rgbx + static_cast<size_t>(y * h / outH) * w * 4;
+                for (int x = 0; x < outW; ++x, dest += 4) {
+                    const auto *src = row + (x * w / outW) * 4;
+                    dest[0] = src[0];
+                    dest[1] = src[1];
+                    dest[2] = src[2];
+                    dest[3] = 255;
+                }
+            }
+            rawReady_ = true;
+        }
+        rawChanged_.notify_one();
+        return true;
+    }
+
+    void EncodeLoop()
+    {
+        RgbaFrame local;
+        std::vector<uint8_t> jpeg(MAX_JPEG);
+        for (;;) {
+            {
+                std::unique_lock lock(rawMutex_);
+                rawChanged_.wait(lock, [&] { return !running_ || phase_ == ENDED || rawReady_; });
+                if (!running_ || phase_ == ENDED) return;
+                rawReady_ = false;
+                std::swap(local, pending_);
+            }
+            Encode(local, jpeg);
+        }
+    }
+
+    void FrameError(int stage, int error)
+    {
+        frameStage_ = stage;
+        frameError_ = error;
+    }
+
+    void Encode(RgbaFrame &raw, std::vector<uint8_t> &jpeg)
+    {
+        OH_Pixelmap_InitializationOptions *rawOpt = nullptr;
+        auto code = OH_PixelmapInitializationOptions_Create(&rawOpt);
+        const std::unique_ptr<OH_Pixelmap_InitializationOptions, decltype(&OH_PixelmapInitializationOptions_Release)>
+            init(rawOpt, OH_PixelmapInitializationOptions_Release);
+        if (code == IMAGE_SUCCESS) code = OH_PixelmapInitializationOptions_SetWidth(rawOpt, raw.width);
+        if (code == IMAGE_SUCCESS) code = OH_PixelmapInitializationOptions_SetHeight(rawOpt, raw.height);
+        if (code == IMAGE_SUCCESS) code = OH_PixelmapInitializationOptions_SetSrcPixelFormat(rawOpt, PIXEL_FORMAT_RGBA_8888);
+        if (code == IMAGE_SUCCESS) code = OH_PixelmapInitializationOptions_SetPixelFormat(rawOpt, PIXEL_FORMAT_RGBA_8888);
+        if (code == IMAGE_SUCCESS) code = OH_PixelmapInitializationOptions_SetAlphaType(rawOpt, PIXELMAP_ALPHA_TYPE_OPAQUE);
         OH_PixelmapNative *image = nullptr;
-        if (!native) { frameError_ = -1; return; }
-        const std::unique_ptr<OH_NativeBuffer, decltype(&OH_NativeBuffer_Unreference)> source(native,
-            OH_NativeBuffer_Unreference);
-        auto code = OH_PixelmapNative_CreatePixelmapFromNativeBuffer(source.get(), &image);
-        if (code != IMAGE_SUCCESS || !image) { frameError_ = code ? code : -2; return; }
-        const std::unique_ptr<OH_PixelmapNative, decltype(&OH_PixelmapNative_Release)> map(image,
-            OH_PixelmapNative_Release);
-        OH_Pixelmap_ImageInfo *imageInfo = nullptr;
-        OH_PixelmapImageInfo_Create(&imageInfo);
-        if (!imageInfo) { frameError_ = -3; return; }
-        const std::unique_ptr<OH_Pixelmap_ImageInfo, decltype(&OH_PixelmapImageInfo_Release)> info(imageInfo,
-            OH_PixelmapImageInfo_Release);
-        uint32_t width = 0, height = 0;
-        OH_PixelmapNative_GetImageInfo(image, imageInfo);
-        OH_PixelmapImageInfo_GetWidth(imageInfo, &width);
-        OH_PixelmapImageInfo_GetHeight(imageInfo, &height);
-        if (!width || !height || width > 4096 || height > 4096) { frameError_ = -4; return; }
+        if (code == IMAGE_SUCCESS) code = OH_PixelmapNative_CreatePixelmap(raw.bytes.data(), raw.bytes.size(), rawOpt, &image);
+        const std::unique_ptr<OH_PixelmapNative, decltype(&OH_PixelmapNative_Release)> map(image, OH_PixelmapNative_Release);
+        if (code != IMAGE_SUCCESS || !image) { FrameError(1, code ? code : -2); return; }
         OH_ImagePackerNative *imagePacker = nullptr;
-        OH_ImagePackerNative_Create(&imagePacker);
+        code = OH_ImagePackerNative_Create(&imagePacker);
         const std::unique_ptr<OH_ImagePackerNative, decltype(&OH_ImagePackerNative_Release)> packer(imagePacker,
             OH_ImagePackerNative_Release);
         OH_PackingOptions *imageOptions = nullptr;
-        OH_PackingOptions_Create(&imageOptions);
+        if (code == IMAGE_SUCCESS) code = OH_PackingOptions_Create(&imageOptions);
         const std::unique_ptr<OH_PackingOptions, decltype(&OH_PackingOptions_Release)> options(imageOptions,
             OH_PackingOptions_Release);
-        if (!packer || !options) { frameError_ = -5; return; }
-        char jpeg[] = "image/jpeg";
-        Image_MimeType mime{jpeg, sizeof(jpeg) - 1};
-        OH_PackingOptions_SetMimeType(options.get(), &mime);
-        OH_PackingOptions_SetQuality(options.get(), 65);
+        char jpegMime[] = "image/jpeg";
+        Image_MimeType mime{jpegMime, sizeof(jpegMime) - 1};
+        if (code == IMAGE_SUCCESS) code = OH_PackingOptions_SetMimeType(options.get(), &mime);
+        if (code == IMAGE_SUCCESS) code = OH_PackingOptions_SetQuality(options.get(), 65);
+        if (code != IMAGE_SUCCESS || !packer || !options) { FrameError(2, code ? code : -5); return; }
+        size_t size = jpeg.size();
+        code = OH_ImagePackerNative_PackToDataFromPixelmap(packer.get(), options.get(), map.get(), jpeg.data(), &size);
+        if (code != IMAGE_SUCCESS || !size || size > jpeg.size()) { FrameError(3, code ? code : -6); return; }
+        FrameError(0, 0);
         auto frame = std::make_shared<Frame>();
-        size_t size = MAX_JPEG;
-        frame->packet.resize(HEADER + size);
-        code = OH_ImagePackerNative_PackToDataFromPixelmap(packer.get(), options.get(), map.get(),
-            reinterpret_cast<uint8_t *>(frame->packet.data() + HEADER), &size);
-        if (code != IMAGE_SUCCESS || !size || size > MAX_JPEG) { frameError_ = code ? code : -6; return; }
-        frameError_ = 0;
-        frame->packet.resize(HEADER + size);
+        frame->packet.resize(HEADER);
         frame->packet.replace(0, 4, "NNF2", 4);
         frame->seq = ++seq_;
         Put32(frame->packet, 4, frame->seq);
         Put16(frame->packet, 8, width_);
         Put16(frame->packet, 10, height_);
-        Put16(frame->packet, 12, width);
-        Put16(frame->packet, 14, height);
-        frame->packet[21] = 2; // Every JPEG is independently decodable, so slow viewers can skip frames.
+        Put16(frame->packet, 12, raw.width);
+        Put16(frame->packet, 14, raw.height);
+        frame->packet[21] = 2;
         Put32(frame->packet, 22, static_cast<uint32_t>(size));
+        frame->packet.append(reinterpret_cast<const char *>(jpeg.data()), size);
         {
             std::lock_guard frameLock(frameMutex_);
-            if (!running_ || phase_ != LIVE || !captureVisible_) return;
+            if (!running_ || phase_ != LIVE) return;
             frame_ = std::move(frame);
             hasFrame_ = true;
         }
@@ -416,10 +385,10 @@ private:
     Json Info() const
     {
         const Json display = {{"index", 0}, {"name", "开鸿主屏"}, {"primary", true},
-            {"width", width_}, {"height", height_}, {"x", 0}, {"y", 0}};
+            {"width", width_.load()}, {"height", height_.load()}, {"x", 0}, {"y", 0}};
         return {{"ok", true}, {"hostname", "开鸿"}, {"platform", "openharmony"}, {"ips", Addresses()},
             {"agent_http_port", PORT}, {"sunshine_port", 0}, {"displays", Json::array({display})},
-            {"p2p", {{"enabled", false}}}, {"stream", {{"fps", FPS}, {"max_width", captureWidth_},
+            {"p2p", {{"enabled", false}}}, {"stream", {{"fps", FPS}, {"max_width", captureWidth_.load()},
                 {"quality", 65}, {"display_index", 0}}}};
     }
 
@@ -458,7 +427,7 @@ private:
                         {"fps", viewers_ > 0 && hasFrame_ ? FPS : 0}, {"cap_ok", hasFrame_.load()},
                         {"input_allowed", authorized}}.dump())) break;
                 } else if (type == "stream_cfg") {
-                    if (!ws.send(Json{{"t", "cfg_ack"}, {"fps", FPS}, {"max_width", captureWidth_},
+                    if (!ws.send(Json{{"t", "cfg_ack"}, {"fps", FPS}, {"max_width", captureWidth_.load()},
                         {"display_index", 0}, {"quality", 65}}.dump())) break;
                 } else if (type == "p2p_offer") {
                     if (!ws.send(R"({"t":"p2p_answer","ok":false})")) break;
@@ -538,8 +507,9 @@ private:
         server_->Get("/assets/kaihong-viewer.js", [](const Request &, Response &res) {
             res.set_content(nn::web::viewer, "text/javascript; charset=utf-8");
         });
-        server_->Get(R"(/(nn/)?api/health)", [](const Request &, Response &res) {
-            Reply(res, {{"ok", true}, {"service", "nn-host-agent"}, {"hostname", "开鸿"}});
+        server_->Get(R"(/(nn/)?api/health)", [this](const Request &, Response &res) {
+            Reply(res, {{"ok", true}, {"service", "nn-host-agent"}, {"hostname", "开鸿"},
+                {"video_ready", phase_ == LIVE && hasFrame_}});
         });
         server_->Get(R"(/(nn/)?api/info)", [this](const Request &, Response &res) { Reply(res, Info()); });
         server_->Get(R"(/(nn/)?api/preview\.jpg)", [this](const Request &, Response &res) {
@@ -560,22 +530,22 @@ private:
         });
     }
 
-    OH_AVScreenCapture *capture_ = nullptr;
     std::unique_ptr<httplib::Server> server_;
-    std::thread serving_;
+    std::thread serving_, encoding_;
     std::vector<Lan> networks_;
     std::string token_;
-    int width_ = 0, height_ = 0;
-    int captureWidth_ = 0, captureHeight_ = 0;
-    std::atomic<bool> running_{false}, captureVisible_{false}, fullScreen_{false};
-    std::atomic<bool> controller_{false}, hasFrame_{false};
-    std::atomic<int> phase_{0}, error_{0}, frameError_{0}, viewers_{0};
-    std::mutex encodeMutex_, frameMutex_, inputMutex_;
+    std::atomic<int> width_{0}, height_{0}, captureWidth_{0};
+    std::atomic<bool> running_{false}, controller_{false}, hasFrame_{false};
+    std::atomic<int> phase_{0}, error_{0}, frameError_{0}, frameStage_{0}, viewers_{0};
+    std::mutex rawMutex_, frameMutex_, inputMutex_;
     Clock::time_point lastEncode_{};
     uint32_t seq_ = 0;
-    std::condition_variable frameChanged_;
+    std::condition_variable frameChanged_, rawChanged_;
     std::shared_ptr<const Frame> frame_;
-    nn::ShareInput input_;
+    RgbaFrame pending_;
+    bool rawReady_ = false;
+    nn::ShareVnc vnc_;
+    nn::ShareInput input_{vnc_};
 };
 
 napi_value JsNumber(napi_env env, int value)
@@ -602,15 +572,21 @@ Share *GetShare(napi_env env, napi_callback_info info)
 
 napi_value StartShare(napi_env env, napi_callback_info info)
 {
-    napi_value args[2];
-    size_t count = 2;
+    napi_value args[1];
+    size_t count = 1;
     void *data = nullptr;
-    int32_t width = 0, height = 0;
     napi_get_cb_info(env, info, &count, args, nullptr, &data);
     auto &share = *static_cast<Share *>(data);
-    if (count != 2 || napi_get_value_int32(env, args[0], &width) != napi_ok ||
-        napi_get_value_int32(env, args[1], &height) != napi_ok) return JsJson(env, share.StartResult(-1));
-    return JsJson(env, share.StartResult(share.Start(width, height)));
+    std::array<char, 9> password{};
+    size_t size = 0;
+    if (count != 1 || napi_get_value_string_utf8(env, args[0], nullptr, 0, &size) != napi_ok || size > 8 ||
+        napi_get_value_string_utf8(env, args[0], password.data(), password.size(), &size) != napi_ok ||
+        std::find(password.begin(), password.begin() + size, '\0') != password.begin() + size) {
+        return JsJson(env, share.StartResult(-1));
+    }
+    const auto code = share.Start(std::string(password.data(), size));
+    std::fill(password.begin(), password.end(), '\0');
+    return JsJson(env, share.StartResult(code));
 }
 }
 

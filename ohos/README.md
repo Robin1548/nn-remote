@@ -4,7 +4,7 @@
 
 ## 构建
 
-需要 DevEco Studio、OpenHarmony API 24 SDK（ArkTS、Native、Toolchains）、JDK 17 和 CMake/Ninja。工程目标和最低版本为 API 23，包含 `x86_64` 与 `arm64-v8a` 两个 ABI。首次构建会下载校验过 SHA-256 的 cpp-httplib 和 nlohmann/json 源码。
+需要 DevEco Studio、OpenHarmony API 24 SDK（ArkTS、Native、Toolchains）、JDK 17 和 CMake/Ninja。工程目标和最低版本为 API 23，包含 `x86_64` 与 `arm64-v8a` 两个 ABI。首次构建会下载校验过 SHA-256 的 cpp-httplib、nlohmann/json 和 LibVNCClient 源码。
 
 在 DevEco Studio 中打开 `ohos/`，选择 `default` 产品并构建 HAP。若已将 DevEco Studio 的 `ohpm`、`hvigorw` 和内置 Node/JDK 放入环境，在 `ohos/` 下也可执行：
 
@@ -29,12 +29,12 @@ hvigorw --mode module -p product=default -p module=entry@default -p buildMode=de
 
 ## Windows 和 Android 控制开鸿
 
-1. 开鸿端打开「共享这台开鸿」→「开始共享」，在系统提示中确认录屏，选择整个主屏。
-2. Windows 在浏览器打开「复制 Windows 链接」得到的地址。Android 打开本仓库构建的 NN Remote，在配对设置粘贴「复制 Android 配对码」得到的 `nn1:` 码，进入远程桌面。
-3. 连接后，在开鸿点「允许键鼠」，再确认系统的输入注入授权。Windows 点击远程画面后可直接用实体键盘和鼠标。Android 使用触控和远程键盘；文本回退仅支持可由 ASCII 键盘键入的字符。
-4. 两端依次验收：看到画面后，点击「键鼠测试」的计数按钮，拖动 NN Remote 窗口，在测试框输入 `123`。断开第一端后，再连第二端并重新允许键鼠。开鸿「停止共享」会结束传输并撤销本次键鼠授权。
+1. 在开鸿本机开启已有 VNC 服务，确认 `127.0.0.1:5900` 可用。NN Remote 打开「共享这台开鸿」。本机 VNC 有密码就填入密码，没有就留空，点「开始共享」。密码只用于本机 VNC 握手，不保存或写入配对码。
+2. 看到「正在共享画面」后，Windows 在浏览器打开「复制 Windows 链接」得到的地址。Android 打开本仓库构建的 NN Remote，在配对设置粘贴「复制 Android 配对码」得到的 `nn1:` 码，进入远程桌面。
+3. 控制端接入后，在开鸿点「允许键鼠」。输入由现有的本机 VNC 服务执行。Windows 点一下画面后可以使用实体键盘和鼠标；Android 使用触控和远程键盘。文本回退限于 ASCII 键盘字符。
+4. 两端依次验收：看到画面后，点击「键鼠测试」的计数按钮，拖动 NN Remote 窗口，在测试框输入 `123`。断开第一端后，再连第二端并重新允许键鼠。「停止共享」会关闭 NN Remote 会话并撤销本次键鼠权限。
 
-开鸿被控端首版走同一子网的 IPv4 HTTP/WebSocket，使用随机会话密钥。一次允许一名控制者；第二端在第一端断开后可接管。视频走 NNF2 JPEG，全帧可独立解码，慢连接会跳过旧帧。开鸿被控方向暂未接入 UDP 打洞或中继，不要把监听端口暴露到公网。音频、文件、剪贴板、中文文本转发和多屏控制也暂未接入。既有开鸿主控方向的 P2P 和中继仍沿用原路径。
+NN Remote 只连接开鸿本机的 VNC，支持无密码和经典 VNC 密码认证。开鸿被控端通过同一子网的 IPv4 HTTP/WebSocket 发送画面，配对使用随机会话密钥。一次允许一名控制者。VNC 画面以 NNF2 JPEG 发送，编码只保留最新待处理帧，慢连接会跳过旧帧。开鸿被控方向暂未接入 UDP 打洞或中继，请在可信局域网使用。音频、文件、剪贴板、中文文本转发和多屏控制也暂未接入。既有开鸿主控方向的 P2P 和中继仍沿用原路径。
 
 ## 验证与范围
 

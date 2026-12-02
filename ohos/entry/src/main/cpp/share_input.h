@@ -2,25 +2,28 @@
 
 #include <nlohmann/json_fwd.hpp>
 #include <set>
+#include <string>
 
 namespace nn {
+class ShareVnc;
+
 class ShareInput {
 public:
+    explicit ShareInput(ShareVnc &vnc) : vnc_(vnc) {}
     int Request();
     int Status() const;
     void Revoke();
     void Dispatch(const nlohmann::json &msg, int width, int height);
 
 private:
-    bool Key(int action, int code);
-    bool Mouse(int action, int button, int axis = -1, float amount = 0);
+    bool Key(bool down, int code);
+    bool Pointer(int mask, bool motion = false);
     void KeyAction(int code, const std::string &action, const nlohmann::json &mods);
     void Text(const std::string &text);
-    bool requested_ = false;
+    ShareVnc &vnc_;
+    bool allowed_ = false;
     std::set<int> keys_;
-    std::set<int> buttons_;
-    int x_ = 0;
-    int y_ = 0;
+    int buttons_ = 0, x_ = 0, y_ = 0;
     bool positioned_ = false;
 };
 }

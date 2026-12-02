@@ -1,4 +1,3 @@
-import { display } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -17,7 +16,7 @@ interface ShareStatus {
   hasFrame: boolean;
   controller: boolean;
   input: number;
-  fullScreen: boolean;
+  frameStage: number;
 }
 
 interface HostPairing {
@@ -38,7 +37,7 @@ export struct ShareScreen {
   @State private hasFrame: boolean = false;
   @State private controller: boolean = false;
   @State private input: number = 0;
-  @State private fullScreen: boolean = true;
+  @State private vncPassword: string = '';
   @State private notice: string = '';
   @State private addressOptions: string[] = [];
   @State private testText: string = '';
@@ -47,26 +46,21 @@ export struct ShareScreen {
   private token: string = '';
   private timer: number = -1;
   private frameError: number = 0;
-  private shareWidth: number = 0;
-  private shareHeight: number = 0;
-  private shareDisplay: number = -1;
+  private frameStage: number = 0;
 
   aboutToDisappear(): void { this.stop(); }
 
   private start(): void {
     this.notice = '';
     try {
-      const screen = display.getDefaultDisplaySync();
-      const result = JSON.parse(native.shareStart(screen.width, screen.height)) as ShareResult;
+      const result = JSON.parse(native.shareStart(this.vncPassword)) as ShareResult;
+      this.vncPassword = '';
       if (result.code !== 0) {
         this.notice = result.code === -2 ? '没有可用的局域网地址，请先连接 Wi-Fi 或网线。' :
           result.code === -4 ? '端口 48080 已被占用，请关闭占用它的共享服务。' :
           `无法开始共享（${result.code}）。`;
         return;
       }
-      this.shareWidth = screen.width;
-      this.shareHeight = screen.height;
-      this.shareDisplay = screen.id;
       this.token = result.token;
       this.addressOptions = result.lan;
       const pairing: HostPairing = { name: '开鸿', token: result.token, lan: result.lan, relay: '' };
@@ -82,21 +76,14 @@ export struct ShareScreen {
   private update(): void {
     const status = JSON.parse(native.shareStatus()) as ShareStatus;
     if (status.phase === 0 || status.phase === 3) {
-      this.stop(status.error === 101 ? '未获录屏授权，共享没有开始。' : `录屏已结束（${status.error}）。`);
-      return;
-    }
-    try {
-      const screen = display.getDefaultDisplaySync();
-      if (screen.id !== this.shareDisplay || screen.width !== this.shareWidth || screen.height !== this.shareHeight) {
-        this.stop('屏幕配置已变化，请重新共享。');
-        return;
-      }
-    } catch (_) {
-      this.stop('当前屏幕不可用。');
+      this.stop(status.error === -20 ? '本机 VNC 连接失败；请确认服务已开启，并检查密码。' :
+        status.error === -22 ? 'VNC 画面尺寸已变化或不受支持，请重新共享。' :
+        status.error === -23 ? '连上 VNC 但未收到首帧，请检查本机 VNC 画面。' :
+          `VNC 共享已结束（${status.error}）。`);
       return;
     }
     if (!this.hasFrame && status.hasFrame) {
-      hilog.info(0x4E4E, 'NNRemoteShare', 'Screen capture produced a frame');
+      hilog.info(0x4E4E, 'NNRemoteShare', 'VNC capture produced a JPEG frame');
       this.notice = '';
     }
     if (this.input !== status.input) {
@@ -107,10 +94,12 @@ export struct ShareScreen {
     this.hasFrame = status.hasFrame;
     this.controller = status.controller;
     this.input = status.input;
-    this.fullScreen = status.fullScreen;
-    if (status.frameError !== 0 && !status.hasFrame && status.frameError !== this.frameError) {
+    if (status.frameError !== 0 && !status.hasFrame &&
+      (status.frameError !== this.frameError || status.frameStage !== this.frameStage)) {
       this.frameError = status.frameError;
-      this.notice = `暂未取得可推送画面（${status.frameError}）。`;
+      this.frameStage = status.frameStage;
+      this.notice = status.frameStage === 1 ? `VNC 像素转换失败（${status.frameError}）。` :
+        `VNC 画面 JPEG 编码失败（${status.frameError}）。`;
     }
   }
 
@@ -126,16 +115,14 @@ export struct ShareScreen {
     this.pairCode = '';
     this.addressOptions = [];
     this.frameError = 0;
+    this.frameStage = 0;
+    this.vncPassword = '';
     this.notice = message;
   }
 
   private allowInput(): void {
     const code = native.shareAllowInput();
-    if (code === 0 || code === 3900005 || code === 3900007) {
-      this.notice = '请在开鸿系统提示中确认本次键鼠授权。';
-    } else {
-      this.notice = `系统未授予键鼠控制（${code}）。`;
-    }
+    if (code !== 0) this.notice = '请先在控制端打开画面。';
     this.update();
   }
 
@@ -149,21 +136,22 @@ export struct ShareScreen {
     Scroll() {
       Column({ space: 16 }) {
         Text('共享这台开鸿').fontSize(25).fontWeight(FontWeight.Bold).fontColor(INK)
-        Text('用 Windows 浏览器或 Android 上的 NN Remote 查看和控制这台开鸿。测试时请让设备接入同一局域网。')
+        Text('通过本机 VNC 把画面共享给 Windows 浏览器或安卓 NN Remote。请先开启本机 VNC，并将设备接入同一局域网。')
           .fontSize(14).fontColor(MUTED)
+        if (this.phase === 0) {
+          TextInput({ placeholder: '本机 VNC 密码（未设置则留空）', text: this.vncPassword })
+            .type(InputType.Password).maxLength(8).onChange(value => { this.vncPassword = value; })
+        }
         Row({ space: 12 }) {
           if (this.phase === 0) {
             Button('开始共享').backgroundColor(ACCENT).onClick(() => this.start())
           } else {
-            Text(this.phase === 1 ? '等待系统录屏授权' : this.hasFrame ? '正在共享画面' : '等待画面')
+            Text(this.phase === 1 ? '正在连接本机 VNC' : this.hasFrame ? '正在共享画面' : '等待画面')
               .fontSize(14).fontColor(INK)
             Blank()
             Button('停止共享').type(ButtonType.Normal).backgroundColor('#A22C26').onClick(() => this.stop())
           }
         }.width('100%')
-        if (this.phase === 1) {
-          Text('请在开鸿的系统提示中确认录屏；如有屏幕选择，请选择整个主屏。').fontSize(13).fontColor(MUTED)
-        }
         if (this.hasFrame) {
           Column({ space: 10 }) {
             Text('连接方式').fontSize(16).fontWeight(FontWeight.Bold).fontColor(INK)
@@ -180,9 +168,8 @@ export struct ShareScreen {
           }.alignItems(HorizontalAlign.Start).width('100%').padding(16).backgroundColor(Color.White)
             .borderRadius(10).border({ width: 1, color: LINE })
           Row({ space: 12 }) {
-            Text(!this.fullScreen ? '仅共享画面：键鼠控制需要整个主屏' :
-              this.input === 2 ? '键鼠已授权' : this.input === 1 ? '等待系统授权' :
-                this.controller ? '控制端已连接，键鼠未授权' : '请先在另一端进入远程画面')
+            Text(this.input === 2 ? '键鼠已授权' :
+              this.controller ? '控制端已连接，键鼠未授权' : '请先在另一端进入远程画面')
               .fontSize(13).fontColor(INK).layoutWeight(1)
             if (this.input !== 0) {
               Button('撤销键鼠权限').fontSize(13).type(ButtonType.Normal).onClick(() => {
@@ -192,7 +179,7 @@ export struct ShareScreen {
               })
             } else {
               Button('允许键鼠').fontSize(13).type(ButtonType.Normal)
-                .enabled(this.controller && this.fullScreen).onClick(() => this.allowInput())
+                .enabled(this.controller).onClick(() => this.allowInput())
             }
           }.width('100%')
           Column({ space: 9 }) {

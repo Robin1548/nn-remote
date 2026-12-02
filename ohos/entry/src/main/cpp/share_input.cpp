@@ -1,4 +1,5 @@
 #include "share_input.h"
+#include "share_vnc.h"
 
 #include <algorithm>
 #include <cctype>
@@ -7,8 +8,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <vector>
-#include <multimodalinput/oh_input_manager.h>
-#include <multimodalinput/oh_key_code.h>
+#include <rfb/keysym.h>
 #include <nlohmann/json.hpp>
 
 namespace nn {
@@ -17,51 +17,51 @@ using Json = nlohmann::json;
 
 int FromVk(int vk)
 {
-    if (vk >= 0x30 && vk <= 0x39) return KEYCODE_0 + vk - 0x30;
-    if (vk >= 0x41 && vk <= 0x5a) return KEYCODE_A + vk - 0x41;
-    if (vk >= 0x60 && vk <= 0x69) return KEYCODE_NUMPAD_0 + vk - 0x60;
-    if (vk >= 0x70 && vk <= 0x7b) return KEYCODE_F1 + vk - 0x70;
+    if (vk >= 0x30 && vk <= 0x39) return vk;
+    if (vk >= 0x41 && vk <= 0x5a) return 'a' + vk - 0x41;
+    if (vk >= 0x60 && vk <= 0x69) return XK_KP_0 + vk - 0x60;
+    if (vk >= 0x70 && vk <= 0x7b) return XK_F1 + vk - 0x70;
     switch (vk) {
-        case 0x08: return KEYCODE_DEL;
-        case 0x09: return KEYCODE_TAB;
-        case 0x0d: return KEYCODE_ENTER;
-        case 0x10: case 0xa0: return KEYCODE_SHIFT_LEFT;
-        case 0xa1: return KEYCODE_SHIFT_RIGHT;
-        case 0x11: case 0xa2: return KEYCODE_CTRL_LEFT;
-        case 0xa3: return KEYCODE_CTRL_RIGHT;
-        case 0x12: case 0xa4: return KEYCODE_ALT_LEFT;
-        case 0xa5: return KEYCODE_ALT_RIGHT;
-        case 0x14: return KEYCODE_CAPS_LOCK;
-        case 0x1b: return KEYCODE_ESCAPE;
-        case 0x20: return KEYCODE_SPACE;
-        case 0x21: return KEYCODE_PAGE_UP;
-        case 0x22: return KEYCODE_PAGE_DOWN;
-        case 0x23: return KEYCODE_MOVE_END;
-        case 0x24: return KEYCODE_MOVE_HOME;
-        case 0x25: return KEYCODE_DPAD_LEFT;
-        case 0x26: return KEYCODE_DPAD_UP;
-        case 0x27: return KEYCODE_DPAD_RIGHT;
-        case 0x28: return KEYCODE_DPAD_DOWN;
-        case 0x2d: return KEYCODE_INSERT;
-        case 0x2e: return KEYCODE_FORWARD_DEL;
-        case 0x5b: return KEYCODE_META_LEFT;
-        case 0x5c: return KEYCODE_META_RIGHT;
-        case 0x6a: return KEYCODE_NUMPAD_MULTIPLY;
-        case 0x6b: return KEYCODE_NUMPAD_ADD;
-        case 0x6d: return KEYCODE_NUMPAD_SUBTRACT;
-        case 0x6e: return KEYCODE_NUMPAD_DOT;
-        case 0x6f: return KEYCODE_NUMPAD_DIVIDE;
-        case 0xba: return KEYCODE_SEMICOLON;
-        case 0xbb: return KEYCODE_EQUALS;
-        case 0xbc: return KEYCODE_COMMA;
-        case 0xbd: return KEYCODE_MINUS;
-        case 0xbe: return KEYCODE_PERIOD;
-        case 0xbf: return KEYCODE_SLASH;
-        case 0xc0: return KEYCODE_GRAVE;
-        case 0xdb: return KEYCODE_LEFT_BRACKET;
-        case 0xdc: return KEYCODE_BACKSLASH;
-        case 0xdd: return KEYCODE_RIGHT_BRACKET;
-        case 0xde: return KEYCODE_APOSTROPHE;
+        case 0x08: return XK_BackSpace;
+        case 0x09: return XK_Tab;
+        case 0x0d: return XK_Return;
+        case 0x10: case 0xa0: return XK_Shift_L;
+        case 0xa1: return XK_Shift_R;
+        case 0x11: case 0xa2: return XK_Control_L;
+        case 0xa3: return XK_Control_R;
+        case 0x12: case 0xa4: return XK_Alt_L;
+        case 0xa5: return XK_Alt_R;
+        case 0x14: return XK_Caps_Lock;
+        case 0x1b: return XK_Escape;
+        case 0x20: return XK_space;
+        case 0x21: return XK_Page_Up;
+        case 0x22: return XK_Page_Down;
+        case 0x23: return XK_End;
+        case 0x24: return XK_Home;
+        case 0x25: return XK_Left;
+        case 0x26: return XK_Up;
+        case 0x27: return XK_Right;
+        case 0x28: return XK_Down;
+        case 0x2d: return XK_Insert;
+        case 0x2e: return XK_Delete;
+        case 0x5b: return XK_Super_L;
+        case 0x5c: return XK_Super_R;
+        case 0x6a: return XK_KP_Multiply;
+        case 0x6b: return XK_KP_Add;
+        case 0x6d: return XK_KP_Subtract;
+        case 0x6e: return XK_KP_Decimal;
+        case 0x6f: return XK_KP_Divide;
+        case 0xba: return XK_semicolon;
+        case 0xbb: return XK_equal;
+        case 0xbc: return XK_comma;
+        case 0xbd: return XK_minus;
+        case 0xbe: return XK_period;
+        case 0xbf: return XK_slash;
+        case 0xc0: return XK_grave;
+        case 0xdb: return XK_bracketleft;
+        case 0xdc: return XK_backslash;
+        case 0xdd: return XK_bracketright;
+        case 0xde: return XK_apostrophe;
         default: return -1;
     }
 }
@@ -79,7 +79,7 @@ int Translate(const Json &key)
         return f >= 1 && f <= 12 ? FromVk(0x6f + f) : -1;
     }
     if (s.size() == 7 && s.compare(0, 6, "NUMPAD") == 0 && s[6] >= '0' && s[6] <= '9') {
-        return KEYCODE_NUMPAD_0 + s[6] - '0';
+        return XK_KP_0 + s[6] - '0';
     }
     static const std::unordered_map<std::string, int> codes = {
         {"BACKSPACE", 0x08}, {"BACK", 0x08}, {"TAB", 0x09}, {"ENTER", 0x0d}, {"RETURN", 0x0d},
@@ -106,77 +106,53 @@ double Number(const Json &msg, const char *key, double fallback)
 
 int ShareInput::Request()
 {
-    const int result = OH_Input_RequestInjection([](Input_InjectionStatus) {});
-    if (result == INPUT_SUCCESS || result == INPUT_INJECTION_AUTHORIZING || result == INPUT_INJECTION_AUTHORIZED) {
-        requested_ = true;
-    }
-    return result;
+    allowed_ = true;
+    return 0;
 }
 
-int ShareInput::Status() const
+int ShareInput::Status() const { return allowed_ ? 2 : 0; }
+
+bool ShareInput::Key(bool down, int code)
 {
-    Input_InjectionStatus status = UNAUTHORIZED;
-    return requested_ && OH_Input_QueryAuthorizedStatus(&status) == INPUT_SUCCESS ? status : UNAUTHORIZED;
+    if (!allowed_) return false;
+    if (vnc_.Key(static_cast<uint32_t>(code), down)) return true;
+    Revoke();
+    return false;
 }
 
-bool ShareInput::Key(int action, int code)
+bool ShareInput::Pointer(int mask, bool motion)
 {
-    auto *event = OH_Input_CreateKeyEvent();
-    if (!event) return false;
-    OH_Input_SetKeyEventAction(event, action);
-    OH_Input_SetKeyEventKeyCode(event, code);
-    const auto result = OH_Input_InjectKeyEvent(event);
-    OH_Input_DestroyKeyEvent(&event);
-    return result == INPUT_SUCCESS;
-}
-
-bool ShareInput::Mouse(int action, int button, int axis, float amount)
-{
-    auto *event = OH_Input_CreateMouseEvent();
-    if (!event) return false;
-    OH_Input_SetMouseEventAction(event, action);
-    OH_Input_SetMouseEventButton(event, button);
-    OH_Input_SetMouseEventDisplayX(event, x_);
-    OH_Input_SetMouseEventDisplayY(event, y_);
-    if (axis >= 0) {
-        OH_Input_SetMouseEventAxisType(event, axis);
-        OH_Input_SetMouseEventAxisValue(event, amount);
-    }
-    const auto result = OH_Input_InjectMouseEvent(event);
-    OH_Input_DestroyMouseEvent(&event);
-    return result == INPUT_SUCCESS;
+    if (!allowed_) return false;
+    if (vnc_.Pointer(x_, y_, mask, motion)) return true;
+    Revoke();
+    return false;
 }
 
 void ShareInput::Revoke()
 {
-    if (Status() == AUTHORIZED) {
-        for (auto it = keys_.rbegin(); it != keys_.rend(); ++it) Key(KEY_ACTION_UP, *it);
-        for (int button : buttons_) Mouse(MOUSE_ACTION_BUTTON_UP, button);
-    }
-    if (requested_) OH_Input_CancelInjection();
-    requested_ = false;
+    if (allowed_) vnc_.ReleaseInput();
+    allowed_ = false;
     keys_.clear();
-    buttons_.clear();
+    buttons_ = 0;
     positioned_ = false;
 }
 
 void ShareInput::KeyAction(int code, const std::string &action, const Json &mods)
 {
-    if (code < 0) return;
+    if (!allowed_ || code < 0) return;
     if (action == "down") {
-        if (Key(KEY_ACTION_DOWN, code)) keys_.insert(code);
+        if (Key(true, code)) keys_.insert(code);
     } else if (action == "up") {
-        if (keys_.count(code) && Key(KEY_ACTION_UP, code)) keys_.erase(code);
+        if (keys_.count(code) && Key(false, code)) keys_.erase(code);
     } else if (action == "tap" && !keys_.count(code)) {
         std::vector<int> temporary;
         if (mods.is_array() && mods.size() <= 8) {
             for (const auto &mod : mods) {
                 int k = Translate(mod);
-                const bool modifier = (k >= KEYCODE_CTRL_LEFT && k <= KEYCODE_CTRL_RIGHT) ||
-                    (k >= KEYCODE_ALT_LEFT && k <= KEYCODE_SHIFT_RIGHT) ||
-                    (k >= KEYCODE_META_LEFT && k <= KEYCODE_META_RIGHT);
+                const bool modifier = (k >= XK_Shift_L && k <= XK_Control_R) ||
+                    k == XK_Alt_L || k == XK_Alt_R || k == XK_Super_L || k == XK_Super_R;
                 if (!modifier) continue;
-                if (k != code && !keys_.count(k) && Key(KEY_ACTION_DOWN, k)) {
+                if (k != code && !keys_.count(k) && Key(true, k)) {
                     keys_.insert(k);
                     temporary.push_back(k);
                 }
@@ -190,7 +166,7 @@ void ShareInput::KeyAction(int code, const std::string &action, const Json &mods
 
 void ShareInput::Text(const std::string &text)
 {
-    // The public injection API accepts key codes. Limit the text fallback to ASCII keyboard input.
+    // Keep the text fallback compatible with VNC servers that map physical keys.
     if (text.size() > 256 || std::any_of(text.begin(), text.end(), [](unsigned char c) {
         return (c < 32 && c != '\n' && c != '\t') || c > 126;
     })) return;
@@ -219,7 +195,7 @@ void ShareInput::Text(const std::string &text)
 
 void ShareInput::Dispatch(const Json &msg, int width, int height)
 {
-    if (Status() != AUTHORIZED) return;
+    if (!allowed_ || width < 1 || height < 1) return;
     const auto type = msg.value("t", "");
     const auto action = msg.value("ev", "");
     if (type == "key") {
@@ -234,30 +210,39 @@ void ShareInput::Dispatch(const Json &msg, int width, int height)
             if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return;
             x_ = std::lround(nx * (width - 1));
             y_ = std::lround(ny * (height - 1));
-            positioned_ = Mouse(MOUSE_ACTION_MOVE, MOUSE_BUTTON_NONE) || positioned_;
+            positioned_ = true;
         } else if (type == "mouse_rel") {
             if (!positioned_) { x_ = width / 2; y_ = height / 2; }
             x_ = std::lround(std::clamp(x_ + Number(msg, "dx", 0), 0.0, double(width - 1)));
             y_ = std::lround(std::clamp(y_ + Number(msg, "dy", 0), 0.0, double(height - 1)));
-            positioned_ = Mouse(MOUSE_ACTION_MOVE, MOUSE_BUTTON_NONE) || positioned_;
+            positioned_ = true;
         }
         if (!positioned_) return;
         if (type == "wheel") {
-            const float dy = std::clamp(Number(msg, "dy", 0) / -120.0, -4.0, 4.0);
-            const float dx = std::clamp(Number(msg, "dx", 0) / 120.0, -4.0, 4.0);
-            if (dy != 0) Mouse(MOUSE_ACTION_AXIS_UPDATE, MOUSE_BUTTON_NONE, MOUSE_AXIS_SCROLL_VERTICAL, dy);
-            if (dx != 0) Mouse(MOUSE_ACTION_AXIS_UPDATE, MOUSE_BUTTON_NONE, MOUSE_AXIS_SCROLL_HORIZONTAL, dx);
+            const auto wheel = [&](double delta, int negative, int positive) {
+                if (delta == 0) return;
+                const int steps = std::clamp(std::lround(std::min(std::abs(delta), 480.0) / 120.0), 1L, 4L);
+                const int bit = delta < 0 ? negative : positive;
+                for (int step = 0; step < steps && allowed_; ++step) {
+                    if (Pointer(buttons_ | bit)) Pointer(buttons_);
+                }
+            };
+            wheel(Number(msg, "dy", 0), 16, 8);
+            wheel(Number(msg, "dx", 0), 32, 64);
+            return;
+        }
+        if ((type == "mouse_rel") || (type == "mouse_abs" && (action.empty() || action == "move_abs" || action == "move"))) {
+            Pointer(buttons_, true);
             return;
         }
         const auto b = action == "rightclick_abs" ? "right" : msg.value("btn", "left");
-        int button = b == "left" ? MOUSE_BUTTON_LEFT : b == "right" ? MOUSE_BUTTON_RIGHT :
-            b == "middle" ? MOUSE_BUTTON_MIDDLE : MOUSE_BUTTON_NONE;
-        if (button == MOUSE_BUTTON_NONE) return;
-        auto down = [&]() {
-            if (!buttons_.count(button) && Mouse(MOUSE_ACTION_BUTTON_DOWN, button)) buttons_.insert(button);
+        const int button = b == "left" ? 1 : b == "middle" ? 2 : b == "right" ? 4 : 0;
+        if (!button) return;
+        const auto down = [&]() {
+            if (!(buttons_ & button) && Pointer(buttons_ | button)) buttons_ |= button;
         };
-        auto up = [&]() {
-            if (buttons_.count(button) && Mouse(MOUSE_ACTION_BUTTON_UP, button)) buttons_.erase(button);
+        const auto up = [&]() {
+            if ((buttons_ & button) && Pointer(buttons_ & ~button)) buttons_ &= ~button;
         };
         if (action == "down" || action == "down_abs" || action == "mouse_down") down();
         if (action == "up" || action == "up_abs" || action == "mouse_up") up();

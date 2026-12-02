@@ -3,7 +3,7 @@ declare const decoder: {
   submit(bytes: ArrayBuffer, offset: number, size: number, idr: boolean, ptsUs: number): number;
   rendered(): number;
   stop(): void;
-  shareStart(width: number, height: number): string;
+  shareStart(vncPassword: string): string;
   shareStatus(): string;
   shareAllowInput(): number;
   shareRevokeInput(): number;

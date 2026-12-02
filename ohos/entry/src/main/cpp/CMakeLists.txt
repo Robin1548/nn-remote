@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(nn_decoder LANGUAGES CXX)
+project(nn_decoder LANGUAGES C CXX)
 
 add_library(nn_decoder SHARED decoder.cpp)
 target_compile_features(nn_decoder PRIVATE cxx_std_17)
