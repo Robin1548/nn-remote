@@ -236,7 +236,7 @@ test('P2P handshake alone is not live; video timeout falls back to LAN, then the
   localPong(udp);
   assert.equal(udp.sent.filter(item => Buffer.from(item.data)[5] === 3).length, 1);
   assert.equal(state.phase, 'opening');
-  assert.equal(session.key(0x41, true), false);
+  assert.equal(session.key(0x42, true), false);
   t.mock.timers.tick(5100);
   await settled();
   assert.equal(udp.closed, true);
@@ -261,12 +261,12 @@ test('P2P handshake alone is not live; video timeout falls back to LAN, then the
   await settled(); // No timer tick is required to send the first or last position.
   assert.deepEqual(control.messages.map(message => message.nx), [0.25, 0.375]);
   assert.equal(session.mouse(400, 300, 'down_abs', 'left'), true);
-  assert.equal(session.key(0x41, true), true);
+  assert.equal(session.key(0x42, true), true);
   session.disconnect();
   await settled();
   assert.deepEqual(control.messages.slice(2), [
     { t: 'mouse_abs', ev: 'down_abs', nx: 0.5, ny: 0.5, btn: 'left', display_index: 0 },
-    { t: 'key', k: 0x41, ev: 'down' }, { t: 'key', k: 0x41, ev: 'up' }, { t: 'mouse_btn', ev: 'up', btn: 'left' }
+    { t: 'key', k: '0x42', ev: 'down' }, { t: 'key', k: '0x42', ev: 'up' }, { t: 'mouse_btn', ev: 'up', btn: 'left' }
   ]);
 });
 
@@ -353,7 +353,7 @@ test('IPv6 can render a remote desktop while LAN signaling and STUN are still pe
   replyPong(v6, probe, '2001:db8:abcd::20');
   assert.ok(hello(v6, true));
   assert.equal(state.phase, 'opening');
-  assert.equal(session.key(0x41, true), false);
+  assert.equal(session.key(0x42, true), false);
   v6.receive(parts(video(1, KEY, Buffer.from([0, 0, 0, 1, 0x65])))[0], '2001:db8:abcd::20', 48083);
   sdk.avc.output = 1;
   t.mock.timers.tick(16);
@@ -477,7 +477,7 @@ test('UDP sends a move without the next tick, coalesces busy moves, and orders c
   assert.equal(session.mouse(400, 300, 'down_abs', 'left'), true);
   assert.equal(session.mouse(500, 300, 'move_abs', 'left'), true);
   assert.equal(session.mouse(600, 300, 'up_abs', 'left'), true);
-  assert.equal(session.key(0x41, true), true);
+  assert.equal(session.key(0x42, true), true);
   let sent = controls(udp);
   assert.equal(sent.length, 3);
   assert.deepEqual(input(sent.at(-1)), { t: 'mouse_abs', ev: 'down_abs', nx: 0.5, ny: 0.5, btn: 'left', display_index: 0 });
@@ -490,12 +490,12 @@ test('UDP sends a move without the next tick, coalesces busy moves, and orders c
   replyAck(udp, sent.at(-1));
   sent = controls(udp);
   assert.equal(sent.length, 5);
-  assert.deepEqual(input(sent.at(-1)), { t: 'key', k: 0x41, ev: 'down' });
+  assert.deepEqual(input(sent.at(-1)), { t: 'key', k: '0x42', ev: 'down' });
   session.disconnect();
   replyAck(udp, sent.at(-1));
   sent = controls(udp);
   assert.equal(sent.length, 6);
-  assert.deepEqual(input(sent.at(-1)), { t: 'key', k: 0x41, ev: 'up' });
+  assert.deepEqual(input(sent.at(-1)), { t: 'key', k: '0x42', ev: 'up' });
   replyAck(udp, sent.at(-1));
   t.mock.timers.tick(16);
   await settled();
@@ -523,7 +523,7 @@ test('an overloaded UDP decoder discards queued deltas and restarts on a fresh k
   assert.equal(sdk.avc.submitted, 6); // One presented frame plus at most five in flight.
   assert.equal(state.phase, 'opening');
   assert.ok(udp.sent.some(item => Buffer.from(item.data)[4] === 0x12));
-  assert.equal(session.key(0x41, true), false);
+  assert.equal(session.key(0x42, true), false);
   sendFrame(9, KEY);
   assert.equal(sdk.avc.submitted, 1);
   sdk.avc.output = 1;

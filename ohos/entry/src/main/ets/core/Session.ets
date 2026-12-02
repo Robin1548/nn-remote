@@ -39,10 +39,15 @@ interface MouseMessage {
   display_index: number;
 }
 
-interface KeyMessage { t: string; k: number; ev: string; }
+interface KeyMessage { t: string; k: string; ev: string; }
 interface ButtonMessage { t: string; ev: string; btn: string; }
 interface WheelMessage { t: string; dx: number; dy: number; }
 interface TextMessage { t: string; s: string; }
+
+function keyMessage(vk: number, down: boolean): KeyMessage {
+  // The host treats numeric codes as Android keycodes; a hex string selects a Windows VK directly.
+  return { t: 'key', k: '0x' + vk.toString(16), ev: down ? 'down' : 'up' };
+}
 
 export class Session {
   private onState: (state: SessionState) => void;
@@ -421,12 +426,11 @@ export class Session {
   }
 
   key(vk: number, down: boolean): boolean {
-    if (vk <= 0 || this.state.phase !== 'live') return false;
+    if (!Number.isInteger(vk) || vk <= 0 || vk > 0xff || this.state.phase !== 'live') return false;
     const held = this.keys.has(vk);
     if (held === down) return held;
     if (down && this.keys.size >= 12) return false;
-    const msg: KeyMessage = { t: 'key', k: vk, ev: down ? 'down' : 'up' };
-    if (!this.transport?.send(JSON.stringify(msg), true, !down)) return false;
+    if (!this.transport?.send(JSON.stringify(keyMessage(vk, down)), true, !down)) return false;
     if (down) this.keys.add(vk);
     else this.keys.delete(vk);
     return true;
@@ -440,8 +444,7 @@ export class Session {
 
   releaseInput(): void {
     for (const key of this.keys) {
-      const msg: KeyMessage = { t: 'key', k: key, ev: 'up' };
-      this.transport?.send(JSON.stringify(msg), true, true);
+      this.transport?.send(JSON.stringify(keyMessage(key, false)), true, true);
     }
     for (const button of this.buttons) {
       const msg: ButtonMessage = { t: 'mouse_btn', ev: 'up', btn: button };
