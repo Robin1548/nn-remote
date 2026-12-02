@@ -376,24 +376,24 @@ public class UdpP2PClient {
     private byte[] buildControlPacket(JSONObject msg, boolean needAck, int seq) {
         try {
             byte[] jsonBytes = msg.toString().getBytes(StandardCharsets.UTF_8);
-            ByteBuffer hb = ByteBuffer.allocate(28).order(ByteOrder.BIG_ENDIAN);
-            hb.put(MAGIC);
-            hb.put(secureControl ? PTYPE_CTRL_ENC : PTYPE_CTRL);
-            hb.put((byte) (needAck ? 1 : 0));
-            hb.putShort((short) 0);
-            hb.put(authTag);
-            hb.putInt(seq);
-            hb.put(sid);
-            byte[] header = hb.array();
-            byte[] payload = jsonBytes;
+            int payloadLen = secureControl ? jsonBytes.length + NnpSecure.TAG_BYTES : jsonBytes.length;
+            byte[] pkt = new byte[28 + payloadLen];
+            ByteBuffer bb = ByteBuffer.wrap(pkt).order(ByteOrder.BIG_ENDIAN);
+            bb.put(MAGIC);
+            bb.put(secureControl ? PTYPE_CTRL_ENC : PTYPE_CTRL);
+            bb.put((byte) (needAck ? 1 : 0));
+            bb.putShort((short) 0);
+            bb.put(authTag);
+            bb.putInt(seq);
+            bb.put(sid);
             if (secureControl) {
                 if (ctrlKey == null) return null;
-                payload = NnpSecure.encrypt(ctrlKey, seq, header, jsonBytes);
+                int written = NnpSecure.encryptInto(ctrlKey, seq, pkt, 28, jsonBytes, pkt, 28);
+                if (written != jsonBytes.length + NnpSecure.TAG_BYTES) return null;
+            } else {
+                System.arraycopy(jsonBytes, 0, pkt, 28, jsonBytes.length);
             }
-            ByteBuffer out = ByteBuffer.allocate(header.length + payload.length);
-            out.put(header);
-            out.put(payload);
-            return out.array();
+            return pkt;
         } catch (Exception e) {
             return null;
         }

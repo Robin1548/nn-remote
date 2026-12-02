@@ -15,8 +15,9 @@ import javax.crypto.spec.SecretKeySpec;
  * nonce = 8 字节 0 + 4 字节大端 sequence
  */
 public final class NnpSecure {
+    public static final int TAG_BYTES = 16;
     private static final byte[] DOMAIN = "nnp2-ctrl-v1:".getBytes(StandardCharsets.UTF_8);
-    private static final int TAG_BITS = 128;
+    private static final int TAG_BITS = TAG_BYTES * 8;
 
     private static final ThreadLocal<Cipher> CIPHER = new ThreadLocal<Cipher>() {
         @Override protected Cipher initialValue() {
@@ -46,12 +47,25 @@ public final class NnpSecure {
         return ByteBuffer.allocate(12).putLong(0L).putInt(seq).array();
     }
 
-    public static byte[] encrypt(byte[] key, int seq, byte[] aad, byte[] plaintext) throws Exception {
+    /**
+     * 把密文（含 GCM tag）直接写入 out[outOffset..]，避免再分配一份 JSON 密文数组。
+     * out 必须至少有 plaintext.length + {@link #TAG_BYTES} 字节空间。
+     *
+     * @return 写入的密文字节数（plaintext.length + TAG_BYTES）
+     */
+    public static int encryptInto(byte[] key, int seq, byte[] aad, int aadLen,
+                                  byte[] plaintext, byte[] out, int outOffset) throws Exception {
         Cipher c = CIPHER.get();
         c.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"),
                 new GCMParameterSpec(TAG_BITS, nonce(seq)));
-        c.updateAAD(aad);
-        return c.doFinal(plaintext);
+        if (aadLen > 0) c.updateAAD(aad, 0, aadLen);
+        return c.doFinal(plaintext, 0, plaintext.length, out, outOffset);
+    }
+
+    public static byte[] encrypt(byte[] key, int seq, byte[] aad, byte[] plaintext) throws Exception {
+        byte[] out = new byte[plaintext.length + TAG_BYTES];
+        encryptInto(key, seq, aad, aad.length, plaintext, out, 0);
+        return out;
     }
 
     public static byte[] decrypt(byte[] key, int seq, byte[] aad, byte[] ciphertext) {
