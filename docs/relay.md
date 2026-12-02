@@ -79,10 +79,12 @@ sudo systemctl enable --now coturn
 
 ```json
 {
-  "relay": { "host": "<中继公网IP或域名>", "port": 34433 },
+  "relay": { "host": "<中继公网IP或域名>", "port": 34433, "insecure_tls": false, "ca_file": "" },
   "stun":  { "host": "<STUN 主机，留空则使用中继主机>", "port": 3478 },
   "turn":  { "urls": ["turn:<主机>:3478?transport=udp"], "username": "<用户名>", "credential": "<密码>" }
 }
 ```
+
+> TLS 校验说明：如果中继使用的是域名 CA 证书（如 Let's Encrypt），建议显式设置 `"insecure_tls": false`；如果使用自签证书，可以把中继的 `relay.crt` 复制到电脑端并把路径填到 `"ca_file"`（支持相对 `host/` 的路径），主机端会自动启用证书校验。两项都留空时默认保持兼容自签证书的行为。
 
 改完后重启主机端，打开 <http://127.0.0.1:48080/pair> 获取新的配对码（现在会包含中继地址），再到手机上粘贴一次。

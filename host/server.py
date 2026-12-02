@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import secrets
 import socket
 import ssl
 import subprocess
@@ -54,6 +55,7 @@ STUN_HOST = CFG["stun"]["host"] or RELAY_HOST
 STUN_PORT = int(CFG["stun"]["port"])
 HTTP_PORT = int(CFG["http_port"])
 HTTPS_PORT = int(CFG["https_port"])
+SUNSHINE_PORT = int((CFG.get("sunshine") or {}).get("port", 47984))
 
 
 def choose_source_ipv4(target_ip: str) -> Optional[str]:
@@ -65,12 +67,16 @@ API_TOKEN = nn_config.load_or_create_token()
 nn_config.ensure_tls_certs()
 
 
+def _is_valid_token(supplied: Optional[str]) -> bool:
+    return bool(supplied) and bool(API_TOKEN) and secrets.compare_digest(supplied, API_TOKEN)
+
+
 def verify_token(
     x_nn_token: Optional[str] = Header(default=None),
     token: Optional[str] = Query(default=None),
 ):
     supplied = x_nn_token or token
-    if supplied != API_TOKEN:
+    if not _is_valid_token(supplied):
         raise HTTPException(status_code=401, detail="Invalid or missing nn-remote token")
     return True
 
@@ -147,11 +153,12 @@ def _boost_host_process_priority() -> None:
 
 
 _PAIR_PRINTED = False
+_TLS_WARN_PRINTED = False
 
 
 @asynccontextmanager
 async def lifespan(app_inst: FastAPI):
-    global _MAIN_LOOP, _PAIR_PRINTED
+    global _MAIN_LOOP, _PAIR_PRINTED, _TLS_WARN_PRINTED
     _boost_host_process_priority()
     _MAIN_LOOP = asyncio.get_running_loop()
     udp_p2p.p2p_server.start(API_TOKEN, STUN_HOST, STUN_PORT)
@@ -168,6 +175,14 @@ async def lifespan(app_inst: FastAPI):
     win_ime_watch.ime_watcher.start()
     relay_tasks = []
     if RELAY_HOST:
+        _, tls_verified = nn_config.build_relay_ssl_context(CFG["relay"])
+        if not tls_verified and not _TLS_WARN_PRINTED:
+            _TLS_WARN_PRINTED = True
+            print(
+                "[nn] 提示：中继 TLS 证书校验未开启（兼容自签证书）。"
+                "建议在 host/config.json 中配置 relay.ca_file 钉扎自签证书，或使用域名证书并设置 relay.insecure_tls=false。",
+                flush=True,
+            )
         relay_tasks = [asyncio.create_task(relay_bridge_loop()), asyncio.create_task(relay_stream_loop())]
     try:
         yield
@@ -398,7 +413,7 @@ def host_info():
         "hostname": platform.node(),
         "gpu": _gpu_name(),
         "ips": get_local_ips(),
-        "sunshine_port": 47984,
+        "sunshine_port": SUNSHINE_PORT,
         "agent_http_port": HTTP_PORT,
         "agent_https_port": HTTPS_PORT,
         "displays": displays,
@@ -652,7 +667,7 @@ def api_p2p_offer(payload: dict):
 @app.websocket("/ws/control")
 @app.websocket("/nn/ws-control")
 async def ws_control(websocket: WebSocket, token: Optional[str] = Query(default=None)):
-    if token != API_TOKEN:
+    if not _is_valid_token(token):
         await websocket.close(code=4401)
         return
     await websocket.accept()
@@ -688,7 +703,7 @@ async def ws_stream(
     quality: int = Query(default=70),
     fps: int = Query(default=60),
 ):
-    if token != API_TOKEN:
+    if not _is_valid_token(token):
         await websocket.close(code=4401)
         return
     await websocket.accept()
@@ -938,16 +953,14 @@ async def _run_ws_direct(url: str, ssl_ctx: ssl.SSLContext, session_coro):
 
 async def relay_bridge_loop():
     """Maintains an outbound TLS WebSocket to the self-hosted relay (/nn/ws-host) bypassing local proxy."""
-    ssl_ctx = ssl.create_default_context()
-    ssl_ctx.check_hostname = False
-    ssl_ctx.verify_mode = ssl.CERT_NONE
+    ssl_ctx, _ = nn_config.build_relay_ssl_context(CFG["relay"])
 
     async def handle_session(ws):
         await ws.send(json.dumps({
             "type": "register",
             "hostname": platform.node(),
             "ips": get_local_ips(),
-            "sunshine_port": 47984,
+            "sunshine_port": SUNSHINE_PORT,
             "agent_http_port": HTTP_PORT,
         }))
 
@@ -984,9 +997,7 @@ async def relay_bridge_loop():
 
 async def relay_stream_loop():
     """Maintains dedicated outbound binary stream WebSocket to the self-hosted relay."""
-    ssl_ctx = ssl.create_default_context()
-    ssl_ctx.check_hostname = False
-    ssl_ctx.verify_mode = ssl.CERT_NONE
+    ssl_ctx, _ = nn_config.build_relay_ssl_context(CFG["relay"])
 
     async def handle_stream_session(ws):
         sub_state = {"count": 0}
