@@ -41,3 +41,8 @@ Thumbs.db
 *.hap
 *.p12
 *.p7b
+
+# ---- Windows 安装包构建产物 ----
+packaging/windows/build/
+packaging/windows/dist/
+packaging/windows/*.spec
