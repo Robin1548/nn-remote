@@ -43,6 +43,7 @@ hiddenimports: list[str] = [
     "win_input",
     "keymap",
     "platform_backend",
+    "qr_svg",
     "mss",
     "mss.windows",
     "PIL",

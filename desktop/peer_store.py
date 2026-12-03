@@ -52,6 +52,18 @@ def sanitize_http_url(raw_url: str) -> str:
     return url.rstrip("/")
 
 
+def normalize_relay_url(raw_url: str) -> str:
+    """校验并规范化中继地址：仅填 origin（无路径）时自动补齐 /nn，已带 /nn 不重复拼接。"""
+    clean = sanitize_http_url(raw_url)
+    if not clean:
+        return ""
+    parsed = urlparse(clean)
+    path = (parsed.path or "").rstrip("/")
+    if not path:
+        return f"{clean}/nn"
+    return clean
+
+
 def get_app_data_dir() -> Path:
     """返回当前用户态应用数据目录（绝不写入安装目录）。"""
     env_dir = os.environ.get("NN_DESKTOP_DIR") or os.environ.get("NN_LOCAL_ROOT")
@@ -131,9 +143,7 @@ def decode_pair_code(code: str) -> dict[str, Any]:
         https_port = DEFAULT_HTTPS_PORT
 
     relay_raw = str(obj.get("relay") or "").strip()
-    relay = ""
-    if relay_raw:
-        relay = sanitize_http_url(relay_raw)
+    relay = normalize_relay_url(relay_raw) if relay_raw else ""
     name = str(obj.get("name") or obj.get("hostname") or "").strip() or (
         lan_list[0] if lan_list else "未命名设备"
     )
@@ -494,7 +504,7 @@ def probe_peer(peer: PeerRecord, timeout: float = 2.0) -> ProbeResult:
             candidates.append((info_http, f"{base_http}/nn/", f"局域网 {clean_ip}", True))
 
     if peer.relay:
-        relay_base = peer.relay.rstrip("/")
+        relay_base = normalize_relay_url(peer.relay).rstrip("/")
         info_relay = f"{relay_base}/api/info"
         if info_relay not in seen_urls:
             seen_urls.add(info_relay)
@@ -576,7 +586,7 @@ def build_remote_control_url(peer: PeerRecord, probe: Optional[ProbeResult] = No
     elif peer.lan:
         base = f"http://{peer.lan[0]}:{peer.port}/nn/"
     elif peer.relay:
-        base = peer.relay.rstrip("/") + "/"
+        base = normalize_relay_url(peer.relay).rstrip("/") + "/"
     else:
         raise ValueError("该设备没有可用的局域网地址或中继地址")
 

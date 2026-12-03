@@ -294,6 +294,28 @@ class PeerStoreAndSecurityTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     peer_store.decode_pair_code(bad_code)
 
+        # 3. 中继 origin 自动补齐 /nn，且已带 /nn 绝不重复拼接
+        self.assertEqual(
+            peer_store.normalize_relay_url("https://relay.example.com:34433"),
+            "https://relay.example.com:34433/nn",
+        )
+        self.assertEqual(
+            peer_store.normalize_relay_url("https://relay.example.com:34433/"),
+            "https://relay.example.com:34433/nn",
+        )
+        self.assertEqual(
+            peer_store.normalize_relay_url("https://relay.example.com:34433/nn/"),
+            "https://relay.example.com:34433/nn",
+        )
+        origin_only_code = peer_store.encode_pair_code(
+            {"v": 1, "name": "R", "token": "nn_rtok", "lan": [], "relay": "https://relay.example.com:34433"}
+        )
+        rec_relay = self.store.upsert_from_pair_code(origin_only_code)
+        self.assertEqual(rec_relay.relay, "https://relay.example.com:34433/nn")
+        relay_ctrl_url = peer_store.build_remote_control_url(rec_relay)
+        self.assertTrue(relay_ctrl_url.startswith("https://relay.example.com:34433/nn/#pair=nn1:"))
+        self.assertNotIn("/nn/nn", relay_ctrl_url)
+
     def test_peer_store_crud_dedup_and_persistence(self) -> None:
         c1 = peer_store.encode_pair_code(
             {"v": 1, "name": "Host-A", "token": "nn_tok_a", "lan": ["192.168.1.2"], "port": 48080}
@@ -459,6 +481,43 @@ class DesktopHeadlessAndPackagingTests(unittest.TestCase):
         self.assertIn('DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "nn-remote"', nsi)
         self.assertIn('DeleteRegValue HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "nn-remote"', nsi)
         self.assertIn('netsh advfirewall firewall delete rule name="${FIREWALL_RULE}"', nsi)
+        # P1: host PyInstaller spec 包含新增模块 qr_svg
+        host_spec = (REPO_ROOT / "packaging" / "windows" / "nn-remote-host.spec").read_text(encoding="utf-8")
+        self.assertIn('"qr_svg"', host_spec)
+
+    def test_non_windows_import_without_ctypes_wintypes(self) -> None:
+        """回归验证 #51.1：非 Windows 平台缺失 ctypes.wintypes 时导入 desktop 模块绝不崩溃。"""
+        import subprocess
+
+        code = (
+            "import sys, ctypes, tempfile\n"
+            "from pathlib import Path\n"
+            f"sys.path.insert(0, {str(REPO_ROOT)!r})\n"
+            "sys.platform = 'linux'\n"
+            "sys.modules['ctypes.wintypes'] = None\n"
+            "if hasattr(ctypes, 'wintypes'): delattr(ctypes, 'wintypes')\n"
+            "from desktop import nn_desktop, peer_store, qr_minimal\n"
+            "assert nn_desktop.wintypes is None\n"
+            "assert nn_desktop.enable_dpi_awareness() == 'non-windows'\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    p = nn_desktop.resolve_runtime_paths()\n"
+            "    base = Path(td)\n"
+            "    p.update({'local_root': base, 'data_dir': base/'d', 'log_dir': base/'l', 'log_file': base/'l/h.log', "
+            "'config_file': base/'c.json', 'wake_file': base/'w.json', 'lock_file': base/'lk', 'peers_file': base/'p.json'})\n"
+            "    app = nn_desktop.DesktopApp(paths=p, headless=True, auto_start_server=False)\n"
+            "    app.quit_app()\n"
+            "print('NON_WIN_OK')\n"
+        )
+        res = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+        )
+        self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
+        self.assertIn("NON_WIN_OK", res.stdout)
 
 
 if __name__ == "__main__":
