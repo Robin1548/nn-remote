@@ -407,12 +407,13 @@ html, body {
 .device-sub {
   margin: 4px 0 0;
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
   color: var(--c-fg-3);
 }
 
 .device-actions {
   display: grid;
-  grid-template-columns: 2fr 1.2fr 0.9fr 0.6fr;
+  grid-template-columns: minmax(0, 1.8fr) minmax(0, 1.15fr) minmax(0, 0.85fr) 44px;
   gap: 8px;
 }
 
@@ -537,7 +538,6 @@ code {
 }
 .nn-textarea:focus {
   border-color: var(--brand-1);
-  outline: none;
 }
 .pair-preview {
   padding: 7px 10px;
@@ -894,6 +894,11 @@ code {
 .file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-size { font: 400 11px/1 var(--f-mono); font-variant-numeric: tabular-nums; color: var(--c-fg-3); flex-shrink: 0; }
 .upload-progress { background: var(--c-bg-2); border: 1px solid var(--c-line); padding: 10px; border-radius: var(--r-sm); font-size: 12px; }
+#upload-status-text,
+#cfg-sens-val {
+  font-family: var(--f-mono);
+  font-variant-numeric: tabular-nums;
+}
 .progress-bar { height: 4px; background: var(--c-surface-2); border-radius: 2px; margin-top: 6px; overflow: hidden; }
 #upload-progress-fill { height: 100%; width: 0%; background: var(--brand-1); transition: width 0.2s var(--ease); }
 
@@ -913,18 +918,7 @@ code {
   max-width: 175px;
   transition: border-color var(--d-fast) var(--ease);
 }
-.nn-select:focus, .nn-input:focus { border-color: var(--brand-1); outline: none; }
-
-@media (pointer: coarse) {
-  .nn-select, .nn-input, .nn-textarea, .ime-bar input { font-size: 16px; }
-  .btn-primary, .btn-secondary { min-height: 44px; }
-  .chip-btn { min-height: 38px; padding: 8px 12px; }
-  .row-icon-btn, .theme-toggle, .icon-pill, .dialog-close, .cc-close-btn {
-    min-width: 44px;
-    min-height: 44px;
-  }
-  .reconnect-btn { min-height: 36px; padding: 0 12px; }
-}
+.nn-select:focus, .nn-input:focus { border-color: var(--brand-1); }
 
 .gv-switch {
   position: relative;
@@ -1045,13 +1039,14 @@ code {
   display: block;
 }
 
-/* Non-blocking Reconnect Banner (Safe-area aware) */
+/* Non-blocking Reconnect Banner (Safe-area aware, clears top-right stats HUD) */
 .reconnect-banner {
   position: absolute;
-  top: calc(12px + var(--safe-top));
+  top: calc(44px + var(--safe-top));
   left: 50%;
   transform: translateX(-50%);
   max-width: calc(100vw - 24px - var(--safe-left) - var(--safe-right));
+  contain: layout paint;
   display: inline-flex;
   align-items: center;
   gap: 9px;
@@ -1404,7 +1399,10 @@ code {
   color: var(--st-fg);
   padding: 0 10px;
   font-size: 13px;
-  outline: none;
+  transition: border-color var(--d-fast) var(--ease);
+}
+.ime-bar input:focus {
+  border-color: var(--brand-1);
 }
 .ime-send-btn {
   height: 34px;
@@ -1748,6 +1746,80 @@ code {
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.45);
   z-index: 120;
   pointer-events: none;
+}
+
+/* Coarse pointer (>= 44px touch targets & >= 16px inputs to prevent mobile auto-zoom) */
+@media (pointer: coarse) {
+  .nn-select,
+  .nn-input,
+  .nn-textarea,
+  .dialog-input,
+  .ime-bar input {
+    font-size: 16px;
+    min-height: 44px;
+    height: auto;
+  }
+  .btn-primary,
+  .btn-secondary,
+  .pair-submit-btn,
+  .pair-cancel-btn,
+  .pair-inline-btn {
+    min-height: 44px;
+    height: auto;
+  }
+  .chip-btn {
+    min-height: 44px;
+    padding: 8px 12px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .seg-btn {
+    min-height: 44px;
+    height: auto;
+  }
+  .ime-bar {
+    min-height: 54px;
+    height: auto;
+    padding: 5px 10px;
+  }
+  .ime-send-btn,
+  .ime-extra-btn {
+    min-height: 44px;
+    height: 44px;
+  }
+  .kb-mod,
+  .kb-key,
+  .kb-macro,
+  .kb-combo {
+    min-height: 44px;
+    height: 44px;
+    min-width: 44px;
+  }
+  .reconnect-btn {
+    min-height: 44px;
+    height: 44px;
+    padding: 0 14px;
+  }
+  .row-icon-btn,
+  .theme-toggle,
+  .icon-pill,
+  .dialog-close,
+  .cc-close-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .gv-switch::after {
+    content: '';
+    position: absolute;
+    inset: -11px -3px;
+  }
+  .float-ball::after {
+    content: '';
+    position: absolute;
+    inset: -2px;
+    border-radius: 50%;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

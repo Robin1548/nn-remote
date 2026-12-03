@@ -77,8 +77,9 @@
   function validateRelayUrl(raw) {
     const s = String(raw ?? '').trim();
     if (!s) return '';
-    // 严格拒绝非 https 协议（仅本机回环允许 http）以及含凭据、查询串、路径穿越的 URL
-    const m = /^(https?):\/\/(\[[a-fA-F0-9:]+\]|[a-zA-Z0-9][a-zA-Z0-9.-]{0,252})(?::([0-9]{1,5}))?\/?$/.exec(s);
+    // 严格拒绝非 https 协议（仅本机回环允许 http）以及含凭据、查询串、任意路径的 URL；
+    // 与 host/nn_config.py::relay_base_url() 及 Android 对齐，允许可选 /nn 后缀并规范化为带 /nn。
+    const m = /^(https?):\/\/(\[[a-fA-F0-9:]+\]|[a-zA-Z0-9][a-zA-Z0-9.-]{0,252})(?::([0-9]{1,5}))?(?:\/nn)?\/?$/i.exec(s);
     if (!m) return '';
     const scheme = m[1].toLowerCase();
     const host = m[2];
@@ -86,7 +87,12 @@
     if (portStr && !validPort(Number(portStr))) return '';
     const isLoopback = host === '127.0.0.1' || host.toLowerCase() === 'localhost' || host === '[::1]';
     if (scheme !== 'https' && !isLoopback) return '';
-    return `${scheme}://${host}${portStr ? ':' + portStr : ''}`;
+    return `${scheme}://${host}${portStr ? ':' + portStr : ''}/nn`;
+  }
+
+  function relayOrigin(relayUrl) {
+    const valid = validateRelayUrl(relayUrl);
+    return valid ? valid.replace(/\/nn$/i, '') : '';
   }
 
   function base64UrlToUtf8(b64url) {
@@ -387,13 +393,14 @@
 
     const relayUrl = validateRelayUrl(device && device.relay);
     if (relayUrl) {
-      const currentOrigin = !isPageFile && loc.origin ? loc.origin.replace(/\/$/, '') : '';
-      if (!currentOrigin || relayUrl !== currentOrigin) {
+      const currentOrigin = !isPageFile && loc.origin ? loc.origin.replace(/\/$/, '').toLowerCase() : '';
+      const targetOrigin = relayOrigin(relayUrl).toLowerCase();
+      if (!currentOrigin || targetOrigin !== currentOrigin) {
         pushCand({
           kind: 'relay',
           priority: 5,
           label: '中继通道',
-          prefix: `${relayUrl}/nn/api`,
+          prefix: `${relayUrl}/api`,
         });
       }
     }
@@ -705,6 +712,7 @@
     sanitizeHostOrIp,
     sanitizeEmbedApiPrefix,
     validateRelayUrl,
+    relayOrigin,
     decodePairCode,
     encodePairCode,
     parseUrlAuthParams,

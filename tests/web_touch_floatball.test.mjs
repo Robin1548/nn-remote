@@ -338,7 +338,7 @@ test('⑤ 单指拖动后吸边并遵循安全区域 safe-area-inset 边界', ()
   }
 });
 
-test('nn1: 配对码纯 JS Base64URL 编解码（含 UTF-8 中文主机名、多 LAN 候选与中继校验）', () => {
+test('nn1: 配对码纯 JS Base64URL 编解码（含 UTF-8 中文主机名、官方 /nn 中继路径与安全校验）', () => {
   const payload = {
     v: 1,
     name: '实验室-Linux主力机',
@@ -346,7 +346,7 @@ test('nn1: 配对码纯 JS Base64URL 编解码（含 UTF-8 中文主机名、多
     host: '192.168.50.8',
     lan: ['192.168.50.8', '10.0.0.12', 'bad/ip'],
     port: 48080,
-    relay: 'https://relay.example.com:34433/',
+    relay: 'https://relay.example.com:34433/nn',
     secure: 1,
   };
   const b64 = Buffer.from(JSON.stringify(payload), 'utf8')
@@ -358,26 +358,47 @@ test('nn1: 配对码纯 JS Base64URL 编解码（含 UTF-8 中文主机名、多
   assert.equal(decoded.name, '实验室-Linux主力机');
   assert.equal(decoded.token, 'tok_abcDEF123456');
   assert.deepEqual(decoded.lan, ['192.168.50.8', '10.0.0.12']);
-  assert.equal(decoded.relay, 'https://relay.example.com:34433');
+  assert.equal(decoded.relay, 'https://relay.example.com:34433/nn');
   assert.equal(decoded.port, 48080);
 
-  // 逆向编码再解码保持一致
+  // 兼容不带 /nn 或带 /nn/ 尾斜杠的中继地址，均规范化为标准 /nn 后缀
+  const noSuffixCode = 'nn1:' + Buffer.from(JSON.stringify({
+    v: 1,
+    token: 'tok_compat',
+    lan: [],
+    relay: 'https://relay.example.com:34433/',
+  }), 'utf8').toString('base64url');
+  assert.equal(decodePairCode(noSuffixCode).relay, 'https://relay.example.com:34433/nn');
+
+  const trailingSlashCode = 'nn1:' + Buffer.from(JSON.stringify({
+    v: 1,
+    token: 'tok_compat2',
+    lan: [],
+    relay: 'https://relay.example.com:34433/nn/',
+  }), 'utf8').toString('base64url');
+  assert.equal(decodePairCode(trailingSlashCode).relay, 'https://relay.example.com:34433/nn');
+
+  // 逆向编码保持官方 /nn 后缀与 Android/Host 完全互操作
   const reEncoded = encodePairCode({
     alias: decoded.name,
     token: decoded.token,
     lanHosts: decoded.lan,
     port: decoded.port,
-    relay: decoded.relay,
+    relay: 'https://relay.example.com:34433',
   });
   assert.ok(reEncoded.startsWith('nn1:'));
-  assert.equal(decodePairCode(reEncoded).token, decoded.token);
+  const reDecoded = decodePairCode(reEncoded);
+  assert.equal(reDecoded.token, decoded.token);
+  assert.equal(reDecoded.relay, 'https://relay.example.com:34433/nn');
 
-  // 拒绝危险 relay 协议与凭据注入
+  // 拒绝危险 relay 协议、非 /nn 路径与凭据注入
   for (const badRelay of [
     'javascript:alert(1)',
-    'http://evil.com:34433',
-    'https://user:pass@relay.example.com',
+    'http://evil.com:34433/nn',
+    'https://user:pass@relay.example.com/nn',
     'https://relay.example.com/evil/path',
+    'https://relay.example.com/nn/extra',
+    'https://relay.example.com/nn?x=1',
   ]) {
     const badCode = 'nn1:' + Buffer.from(JSON.stringify({
       v: 1,
@@ -479,12 +500,21 @@ test('OS 平台识别、多候选选路、WS 路径区分、XSS 转义与指数�
   assert.equal(detectHostPlatform({ os: 'ohos', platform_name: 'OpenHarmony' }).key, 'ohos');
 
   const cands = buildProbeCandidates(
-    { lanHosts: ['192.168.1.10', '10.0.0.8'], port: 48080, httpsPort: 48443, relay: 'https://relay.test:34433' },
+    { lanHosts: ['192.168.1.10', '10.0.0.8'], port: 48080, httpsPort: 48443, relay: 'https://relay.test:34433/nn' },
     { protocol: 'https:', hostname: 'relay.test', port: '34433', pathname: '/nn/', origin: 'https://relay.test:34433' }
   );
   assert.ok(cands.some((c) => c.prefix === 'https://192.168.1.10:48443/api'));
   assert.ok(cands.some((c) => c.prefix === 'https://10.0.0.8:48443/api'));
   assert.ok(cands.some((c) => c.prefix === '/nn/api'));
+  assert.equal(cands.some((c) => c.prefix.includes('/nn/nn/')), false, '绝不能拼出 /nn/nn/api');
+  assert.equal(cands.some((c) => c.prefix === 'https://relay.test:34433/nn/api'), false, '与当前页面同源时不应重复添加中继候选');
+
+  const crossOriginCands = buildProbeCandidates(
+    { lanHosts: ['192.168.1.10'], port: 48080, httpsPort: 48443, relay: 'https://relay.remote:34433/nn' },
+    { protocol: 'https:', hostname: '127.0.0.1', port: '48443', pathname: '/nn/', origin: 'https://127.0.0.1:48443' }
+  );
+  assert.ok(crossOriginCands.some((c) => c.prefix === 'https://relay.remote:34433/nn/api'), '跨源中继应精准拼为 /nn/api');
+  assert.equal(crossOriginCands.some((c) => c.prefix.includes('/nn/nn/')), false);
 
   assert.equal(
     resolveWsUrls('https://192.168.1.10:48443/api', { protocol: 'https:', host: 'relay.test:34433', pathname: '/nn/' }, { kind: 'control', token: 't1' }),

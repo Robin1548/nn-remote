@@ -258,12 +258,14 @@
   }
 
   async function apiFetch(path, opts = {}) {
-    const headers = Object.assign({ 'X-NN-Token': state.token }, opts.headers || {});
-    const res = await fetch(`${apiPrefix()}${path}`, Object.assign({}, opts, { headers }));
+    const { raw = false, ...fetchOpts } = opts;
+    const headers = Object.assign({ 'X-NN-Token': state.token }, fetchOpts.headers || {});
+    const res = await fetch(`${apiPrefix()}${path}`, Object.assign({}, fetchOpts, { headers }));
     if (!res.ok) {
       const txt = await res.text().catch(() => '');
       throw new Error(`HTTP ${res.status}: ${txt.slice(0, 120)}`);
     }
+    if (raw) return res;
     const ct = res.headers.get('content-type') || '';
     if (ct.includes('application/json')) return res.json();
     return res;
@@ -488,6 +490,7 @@
       const okBtn = $('dialog-confirm-btn');
       const cancelBtn = $('dialog-cancel-btn');
       const closeBtn = $('dialog-close-btn');
+      const prevFocus = document.activeElement;
 
       titleEl.textContent = title;
       okBtn.textContent = confirmText;
@@ -512,13 +515,20 @@
         closeBtn.onclick = null;
         inputEl.onkeydown = null;
         dlg.oncancel = null;
+        dlg.onclick = null;
         if (dlg.open) dlg.close();
+        if (prevFocus && typeof prevFocus.focus === 'function') {
+          try { prevFocus.focus(); } catch (e) {}
+        }
         resolve(val);
       };
 
       okBtn.onclick = () => finish(mode === 'input' ? inputEl.value : true);
       cancelBtn.onclick = () => finish(null);
       closeBtn.onclick = () => finish(null);
+      dlg.onclick = (e) => {
+        if (e.target === dlg) finish(null);
+      };
       dlg.oncancel = (e) => {
         e.preventDefault();
         finish(null);
@@ -838,14 +848,21 @@
     }
   }
 
+  const CURSOR_NAMES = [
+    'arrow', 'ibeam', 'wait', 'cross', 'up_arrow',
+    'size_nwse', 'size_nesw', 'size_we', 'size_ns', 'size_all',
+    'no', 'hand', 'app_starting', 'help',
+  ];
+  const VALID_CURSOR_SHAPES = new Set([...CURSOR_NAMES, 'person', 'pin']);
+
   function updateCursorAsset(shape) {
-    if (!shape) shape = 'arrow';
-    state.cursorShape = shape;
+    const safeShape = (typeof shape === 'string' && VALID_CURSOR_SHAPES.has(shape)) ? shape : 'arrow';
+    state.cursorShape = safeShape;
     const img = $('cursor-img');
     if (!img) return;
-    const target = `/nn/assets/cursors/ic_cursor_${shape}.webp`;
-    if (!img.dataset.shape || img.dataset.shape !== shape) {
-      img.dataset.shape = shape;
+    const target = `/nn/assets/cursors/ic_cursor_${safeShape}.webp`;
+    if (!img.dataset.shape || img.dataset.shape !== safeShape) {
+      img.dataset.shape = safeShape;
       img.src = target;
     }
   }
@@ -933,11 +950,6 @@
   }
 
   // ====== High-Speed Native NNF2 Binary Stream Engine ======
-  const CURSOR_NAMES = [
-    'arrow', 'ibeam', 'wait', 'cross', 'up_arrow',
-    'size_nwse', 'size_nesw', 'size_we', 'size_ns', 'size_all',
-    'no', 'hand', 'app_starting', 'help',
-  ];
 
   function startNnf2Stream() {
     closeNnf2Stream();
@@ -1993,8 +2005,10 @@
       let timer = null;
       let didLock = false;
       let touchId = null;
+      let lastTouchTs = 0;
       const onStart = (e) => {
         e.preventDefault();
+        lastTouchTs = performance.now();
         if (touchId !== null) return;
         const t = e.changedTouches && e.changedTouches[0];
         touchId = t ? t.identifier : 0;
@@ -2010,6 +2024,7 @@
         if (touchId === null) return;
         if (e.changedTouches && !Touch.findTouchById(e.changedTouches, touchId)) return;
         e.preventDefault();
+        lastTouchTs = performance.now();
         touchId = null;
         clearTimeout(timer);
         if (!didLock) {
@@ -2018,14 +2033,16 @@
         }
       };
       const onCancel = () => {
+        lastTouchTs = performance.now();
         touchId = null;
         clearTimeout(timer);
       };
       btn.addEventListener('touchstart', onStart, { passive: false });
       btn.addEventListener('touchend', onEnd, { passive: false });
       btn.addEventListener('touchcancel', onCancel, { passive: false });
-      btn.addEventListener('click', (e) => {
-        if (e.detail === 0) return;
+      btn.addEventListener('click', () => {
+        // 仅过滤触摸后的合成 click，保留键盘 Enter/Space (detail === 0) 可达性
+        if (performance.now() - lastTouchTs < 650) return;
         state.mods[mod] = state.mods[mod] > 0 ? 0 : 1;
         refreshModifierUI();
       });
@@ -2441,7 +2458,7 @@
   async function downloadRemoteFile(item) {
     try {
       showToast(`正在下载: ${item.name}`);
-      const res = await apiFetch(`/files/download?path=${encodeURIComponent(item.path)}`);
+      const res = await apiFetch(`/files/download?path=${encodeURIComponent(item.path)}`, { raw: true });
       const blob = await res.blob();
       const objUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
