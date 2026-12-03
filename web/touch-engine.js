@@ -1,22 +1,95 @@
-(function (global) {
+(function (root, factory) {
+  'use strict';
+  const api = factory(root);
+  if (typeof module === 'object' && module.exports) {
+    module.exports = api;
+  }
+  if (root) {
+    root.NnTouch = api;
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this), function (global) {
   'use strict';
 
   function clamp(v, lo, hi) {
     return Math.max(lo, Math.min(hi, v));
   }
 
+  function findTouchById(touchList, id) {
+    if (!touchList || id === null || id === undefined) return null;
+    for (let i = 0; i < touchList.length; i++) {
+      const t = touchList[i];
+      if (t && t.identifier === id) return t;
+    }
+    return null;
+  }
+
+  let _safeProbeEl = null;
+  function readSafeAreaInsets(win) {
+    const zero = { top: 0, bottom: 0, left: 0, right: 0 };
+    if (!win || !win.document || !win.document.body || typeof win.getComputedStyle !== 'function') {
+      return zero;
+    }
+    try {
+      if (!_safeProbeEl || !_safeProbeEl.isConnected) {
+        _safeProbeEl = win.document.createElement('div');
+        _safeProbeEl.setAttribute('aria-hidden', 'true');
+        _safeProbeEl.style.cssText = [
+          'position:fixed',
+          'left:-9999px',
+          'top:-9999px',
+          'width:0',
+          'height:0',
+          'visibility:hidden',
+          'pointer-events:none',
+          'padding-top:env(safe-area-inset-top, 0px)',
+          'padding-bottom:env(safe-area-inset-bottom, 0px)',
+          'padding-left:env(safe-area-inset-left, 0px)',
+          'padding-right:env(safe-area-inset-right, 0px)',
+        ].join(';');
+        win.document.body.appendChild(_safeProbeEl);
+      }
+      const cs = win.getComputedStyle(_safeProbeEl);
+      return {
+        top: Math.max(0, parseFloat(cs.paddingTop) || 0),
+        bottom: Math.max(0, parseFloat(cs.paddingBottom) || 0),
+        left: Math.max(0, parseFloat(cs.paddingLeft) || 0),
+        right: Math.max(0, parseFloat(cs.paddingRight) || 0),
+      };
+    } catch (e) {
+      return zero;
+    }
+  }
+
   class FloatingBallController {
-    constructor(el, onTap) {
+    constructor(el, onTap, opts = {}) {
       this.el = el;
       this.onTap = onTap;
+      this.win = opts.win || (typeof window !== 'undefined' ? window : null);
+      this.storage = opts.storage !== undefined
+        ? opts.storage
+        : (typeof localStorage !== 'undefined' ? localStorage : null);
+      this.now = opts.now || (() => (
+        typeof performance !== 'undefined' && typeof performance.now === 'function'
+          ? performance.now()
+          : Date.now()
+      ));
+      this.setTimeoutFn = opts.setTimeout || setTimeout;
+      this.clearTimeoutFn = opts.clearTimeout || clearTimeout;
+      this.getSafeInsets = opts.getSafeInsets || (() => readSafeAreaInsets(this.win));
+
       this.state = 0; // 0 IDLE_DIM, 1 ACTIVE, 2 DRAGGING, 3 SNAPPING
       this.idleTimer = null;
+      this.snapTimer = null;
       this.startX = 0;
       this.startY = 0;
       this.origLeft = 0;
       this.origTop = 0;
       this.downTime = 0;
       this.dragging = false;
+      this.activeTouchId = null;
+      this.mouseActive = false;
+      this._lastTouchTs = 0;
+      this._cleanups = [];
 
       this.pos = this._loadPos();
       this._applySavedPos();
@@ -26,7 +99,7 @@
 
     _loadPos() {
       try {
-        const raw = localStorage.getItem('nn_ball_pos');
+        const raw = this.storage && this.storage.getItem('nn_ball_pos');
         if (raw) return JSON.parse(raw);
       } catch (e) {}
       return { edge: 3, ratioX: 1.0, ratioY: 0.36 };
@@ -34,13 +107,20 @@
 
     _savePos(edge, ratioX, ratioY) {
       this.pos = { edge, ratioX, ratioY };
-      try { localStorage.setItem('nn_ball_pos', JSON.stringify(this.pos)); } catch (e) {}
+      try {
+        if (this.storage) this.storage.setItem('nn_ball_pos', JSON.stringify(this.pos));
+      } catch (e) {}
     }
 
     _bounds() {
-      const w = window.innerWidth;
-      const h = window.innerHeight;
-      return { minX: 6, maxX: Math.max(6, w - 46), minY: 14, maxY: Math.max(14, h - 54) };
+      const w = (this.win && this.win.innerWidth) || 390;
+      const h = (this.win && this.win.innerHeight) || 844;
+      const insets = this.getSafeInsets() || { top: 0, bottom: 0, left: 0, right: 0 };
+      const minX = 6 + (insets.left || 0);
+      const maxX = Math.max(minX, w - 46 - (insets.right || 0));
+      const minY = 14 + (insets.top || 0);
+      const maxY = Math.max(minY, h - 54 - (insets.bottom || 0));
+      return { minX, maxX, minY, maxY };
     }
 
     _applySavedPos() {
@@ -52,8 +132,8 @@
     }
 
     _scheduleIdle() {
-      clearTimeout(this.idleTimer);
-      this.idleTimer = setTimeout(() => {
+      this.clearTimeoutFn(this.idleTimer);
+      this.idleTimer = this.setTimeoutFn(() => {
         if (this.state === 1 || this.state === 3) {
           this.state = 0;
           this.el.classList.add('idle');
@@ -63,22 +143,43 @@
     }
 
     _wake() {
-      clearTimeout(this.idleTimer);
+      this.clearTimeoutFn(this.idleTimer);
+      this.clearTimeoutFn(this.snapTimer);
       this.state = 1;
       this.el.classList.remove('idle', 'snapping');
       this.el.classList.add('active');
     }
 
+    _addListener(target, type, fn, opts) {
+      if (!target || typeof target.addEventListener !== 'function') return;
+      target.addEventListener(type, fn, opts);
+      this._cleanups.push(() => {
+        if (typeof target.removeEventListener === 'function') {
+          target.removeEventListener(type, fn, opts);
+        }
+      });
+    }
+
+    _cancelGesture() {
+      if (this.activeTouchId === null && !this.mouseActive && !this.downTime && !this.dragging) {
+        return;
+      }
+      this.activeTouchId = null;
+      this.mouseActive = false;
+      this.downTime = 0;
+      this.dragging = false;
+      this._snapToNearestEdge();
+    }
+
     _bind() {
-      this._lastTouchTs = 0;
       const onDown = (cx, cy, ev) => {
-        ev.stopPropagation();
+        if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
         this._wake();
         this.startX = cx;
         this.startY = cy;
         this.origLeft = parseFloat(this.el.style.left) || 0;
         this.origTop = parseFloat(this.el.style.top) || 0;
-        this.downTime = performance.now();
+        this.downTime = this.now();
         this.dragging = false;
       };
 
@@ -91,7 +192,7 @@
           this.state = 2;
         }
         if (this.dragging) {
-          ev.preventDefault();
+          if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
           const b = this._bounds();
           this.el.style.left = `${clamp(this.origLeft + dx, b.minX, b.maxX)}px`;
           this.el.style.top = `${clamp(this.origTop + dy, b.minY, b.maxY)}px`;
@@ -100,55 +201,104 @@
 
       const onUp = () => {
         if (!this.downTime) return;
-        const elapsed = performance.now() - this.downTime;
+        const elapsed = this.now() - this.downTime;
+        const wasDragging = this.dragging;
         this.downTime = 0;
-        if (!this.dragging && elapsed < 450) {
+        this.dragging = false;
+        if (!wasDragging && elapsed < 450) {
           this._scheduleIdle();
           this.onTap && this.onTap();
           return;
         }
-        this.dragging = false;
         this._snapToNearestEdge();
       };
 
-      this.el.addEventListener('touchstart', (e) => {
-        this._lastTouchTs = performance.now();
-        e.preventDefault();
-        if (e.touches.length === 1) onDown(e.touches[0].clientX, e.touches[0].clientY, e);
-      }, { passive: false });
-      window.addEventListener('touchmove', (e) => {
-        if (this.downTime && e.touches.length === 1) {
-          this._lastTouchTs = performance.now();
-          onMove(e.touches[0].clientX, e.touches[0].clientY, e);
-        }
-      }, { passive: false });
-      window.addEventListener('touchend', (e) => {
-        if (this.downTime) {
-          this._lastTouchTs = performance.now();
-          e.preventDefault();
-          onUp();
-        }
-      }, { passive: false });
+      const onTouchStart = (e) => {
+        this._lastTouchTs = this.now();
+        if (typeof e.preventDefault === 'function') e.preventDefault();
+        if (typeof e.stopPropagation === 'function') e.stopPropagation();
+        // 已有活跃触点按住悬浮球时忽略后续多指按下，避免打断当前拖动/点击
+        if (this.activeTouchId !== null) return;
+        const list = (e.changedTouches && e.changedTouches.length > 0)
+          ? e.changedTouches
+          : ((e.targetTouches && e.targetTouches.length > 0) ? e.targetTouches : e.touches);
+        const touch = list && list[0];
+        if (!touch || touch.identifier === undefined || touch.identifier === null) return;
+        this.activeTouchId = touch.identifier;
+        this.mouseActive = false;
+        onDown(touch.clientX, touch.clientY, e);
+      };
 
-      this.el.addEventListener('mousedown', (e) => {
-        if (performance.now() - this._lastTouchTs < 650) return;
+      const onTouchMove = (e) => {
+        if (this.activeTouchId === null || !this.downTime) return;
+        const touch = findTouchById(e.changedTouches, this.activeTouchId);
+        if (!touch) return;
+        this._lastTouchTs = this.now();
+        onMove(touch.clientX, touch.clientY, e);
+      };
+
+      const onTouchEnd = (e) => {
+        if (this.activeTouchId === null || !this.downTime) return;
+        const touch = findTouchById(e.changedTouches, this.activeTouchId);
+        if (!touch) return;
+        this._lastTouchTs = this.now();
+        if (typeof e.preventDefault === 'function') e.preventDefault();
+        this.activeTouchId = null;
+        onUp();
+      };
+
+      const onTouchCancel = (e) => {
+        if (this.activeTouchId === null && !this.downTime && !this.dragging) return;
+        const hasChanged = e && e.changedTouches && e.changedTouches.length > 0;
+        if (hasChanged) {
+          const canceledActive = findTouchById(e.changedTouches, this.activeTouchId);
+          const stillAlive = e.touches ? findTouchById(e.touches, this.activeTouchId) : null;
+          if (!canceledActive && stillAlive) {
+            return;
+          }
+        }
+        this._lastTouchTs = this.now();
+        this._cancelGesture();
+      };
+
+      const onMouseDown = (e) => {
+        if (this.now() - this._lastTouchTs < 650 || this.activeTouchId !== null) return;
+        this.mouseActive = true;
         onDown(e.clientX, e.clientY, e);
-      });
-      window.addEventListener('mousemove', (e) => {
-        if (performance.now() - this._lastTouchTs < 650) return;
+      };
+      const onMouseMove = (e) => {
+        if (this.now() - this._lastTouchTs < 650 || !this.mouseActive) return;
         if (this.downTime) onMove(e.clientX, e.clientY, e);
-      });
-      window.addEventListener('mouseup', () => {
-        if (performance.now() - this._lastTouchTs < 650) return;
+      };
+      const onMouseUp = () => {
+        if (this.now() - this._lastTouchTs < 650 || !this.mouseActive) return;
+        this.mouseActive = false;
         if (this.downTime) onUp();
-      });
-      window.addEventListener('resize', () => this._applySavedPos());
+      };
+      const onBlur = () => {
+        if (this.activeTouchId !== null || this.mouseActive || this.downTime || this.dragging) {
+          this._cancelGesture();
+        }
+      };
+      const onResize = () => this._applySavedPos();
+
+      this._addListener(this.el, 'touchstart', onTouchStart, { passive: false });
+      this._addListener(this.el, 'touchcancel', onTouchCancel, { passive: false });
+      this._addListener(this.win, 'touchmove', onTouchMove, { passive: false });
+      this._addListener(this.win, 'touchend', onTouchEnd, { passive: false });
+      this._addListener(this.win, 'touchcancel', onTouchCancel, { passive: false });
+
+      this._addListener(this.el, 'mousedown', onMouseDown);
+      this._addListener(this.win, 'mousemove', onMouseMove);
+      this._addListener(this.win, 'mouseup', onMouseUp);
+      this._addListener(this.win, 'blur', onBlur);
+      this._addListener(this.win, 'resize', onResize);
     }
 
     _snapToNearestEdge() {
       const b = this._bounds();
-      const curX = parseFloat(this.el.style.left) || b.maxX;
-      const curY = parseFloat(this.el.style.top) || b.minY;
+      const curX = clamp(parseFloat(this.el.style.left) || b.maxX, b.minX, b.maxX);
+      const curY = clamp(parseFloat(this.el.style.top) || b.minY, b.minY, b.maxY);
       const dists = [
         { edge: 1, d: curX - b.minX, x: b.minX, y: curY },
         { edge: 2, d: curY - b.minY, x: curX, y: b.minY },
@@ -164,7 +314,21 @@
       const rx = (best.x - b.minX) / Math.max(1, b.maxX - b.minX);
       const ry = (best.y - b.minY) / Math.max(1, b.maxY - b.minY);
       this._savePos(best.edge, rx, ry);
-      setTimeout(() => this._scheduleIdle(), 410);
+      this.clearTimeoutFn(this.snapTimer);
+      this.snapTimer = this.setTimeoutFn(() => this._scheduleIdle(), 410);
+    }
+
+    destroy() {
+      this.clearTimeoutFn(this.idleTimer);
+      this.clearTimeoutFn(this.snapTimer);
+      while (this._cleanups.length > 0) {
+        const fn = this._cleanups.pop();
+        try { fn(); } catch (e) {}
+      }
+      this.activeTouchId = null;
+      this.mouseActive = false;
+      this.downTime = 0;
+      this.dragging = false;
     }
   }
 
@@ -519,8 +683,11 @@
         }
       }, { passive: false });
 
-      const onEnd = (e) => {
+      const onEnd = (e, isCancel = false) => {
         for (const t of e.changedTouches) this.touches.delete(t.identifier);
+        if (isCancel && (!e.touches || e.touches.length === 0)) {
+          this.touches.clear();
+        }
         clearTimeout(this.longPressTimer);
 
         if (this.touches.size === 0) {
@@ -530,7 +697,7 @@
               : this._clientToNorm(this.cursorX, this.cursorY);
             this.send({ t: 'mouse_abs', ev: 'up_abs', nx, ny, btn: 'left' });
             this.dragActive = false;
-          } else if (this.gesture === 'PENDING' && this.mode !== 'view_only') {
+          } else if (!isCancel && this.gesture === 'PENDING' && this.mode !== 'view_only') {
             const now = performance.now();
             if (this.mode === 'pointer_mode' || this.mode === 'mode_vk') {
               this._sendCursorAbs('click_abs', 'left');
@@ -553,7 +720,7 @@
               }
               this._spawnRipple(this.downPos.x, this.downPos.y, false);
             }
-          } else if (this.gesture === 'TWO_FINGER' && !this.twoFingerMoved && this.mode !== 'view_only') {
+          } else if (!isCancel && this.gesture === 'TWO_FINGER' && !this.twoFingerMoved && this.mode !== 'view_only') {
             if (this.mode === 'pointer_mode') {
               this._sendCursorAbs('rightclick_abs', 'right');
             } else if (this.twoFingerLastMid) {
@@ -566,8 +733,8 @@
         }
       };
 
-      st.addEventListener('touchend', onEnd);
-      st.addEventListener('touchcancel', onEnd);
+      st.addEventListener('touchend', (e) => onEnd(e, false));
+      st.addEventListener('touchcancel', (e) => onEnd(e, true));
 
       // Mouse support for desktop & embedded browser testing (guarded against synthesized touch clicks)
       this._lastStageTouchTs = 0;
@@ -695,5 +862,5 @@
     }
   }
 
-  global.NnTouch = { FloatingBallController, StreamTouchEngine, clamp };
-})(window);
+  return { FloatingBallController, StreamTouchEngine, clamp, findTouchById, readSafeAreaInsets };
+});
