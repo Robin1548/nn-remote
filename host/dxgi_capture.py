@@ -521,6 +521,11 @@ class DxgiDuplicator:
                     tex2d, ctypes.byref(desc)
                 )
                 w, h, fmt = int(desc.Width), int(desc.Height), int(desc.Format)
+                # Only 32-bit BGRA/BGRX 8-bit UNORM formats match the 4-byte staging buffer;
+                # reject 10-bit/16-bit HDR formats so LiveFrameHub falls back cleanly.
+                if fmt not in (87, 88, 91, 93):
+                    self.last_error = f"unsupported_dxgi_fmt={fmt}"
+                    return None, 0, 0, False
                 if w <= 0 or h <= 0 or not self._ensure_staging(w, h, fmt, want_half):
                     self.last_error = f"staging_err w={w} h={h} fmt={fmt}"
                     return None, 0, 0, False

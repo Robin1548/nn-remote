@@ -1,29 +1,55 @@
 import asyncio
 import base64
 from contextlib import asynccontextmanager
+import html as _html
 import json
 import os
 from pathlib import Path
 import platform
+import posixpath
+import re
 import secrets
+import signal
 import socket
 import ssl
 import subprocess
 import sys
-from urllib.parse import urlparse
-
-_LOG_FILE = Path(__file__).resolve().parent / "data" / "agent.log"
-_LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
-if sys.stdout is None or sys.stderr is None:
-    _lf = open(_LOG_FILE, "a", encoding="utf-8", buffering=1)
-    if sys.stdout is None:
-        sys.stdout = _lf
-    if sys.stderr is None:
-        sys.stderr = _lf
+import tempfile
 import threading
 import time
 from typing import Optional
+from urllib.parse import unquote, urlparse
 import uuid
+
+
+def _redirect_null_stdio() -> None:
+    """Only redirect stdout/stderr when launched without a console (e.g. pythonw).
+
+    Honors NN_DATA_DIR first and falls back to the OS temp dir if the install
+    directory (such as C:\\Program Files\\nn-remote or /opt/nn-remote) is read-only.
+    """
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    candidates = []
+    env_data = (os.environ.get("NN_DATA_DIR") or "").strip()
+    if env_data:
+        candidates.append(Path(env_data) / "agent.log")
+    candidates.append(Path(__file__).resolve().parent / "data" / "agent.log")
+    candidates.append(Path(tempfile.gettempdir()) / "nn-remote" / "agent.log")
+    for log_path in candidates:
+        try:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            lf = open(log_path, "a", encoding="utf-8", buffering=1)
+            if sys.stdout is None:
+                sys.stdout = lf
+            if sys.stderr is None:
+                sys.stderr = lf
+            return
+        except OSError:
+            continue
+
+
+_redirect_null_stdio()
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -35,17 +61,17 @@ import websockets
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import file_manager
+import nn_config
+import platform_backend
+import qr_svg
 import udp_p2p
 import webrtc_stream
-import win_display
-import win_ime_watch
-import win_input
-import nn_config
 
 CFG = nn_config.CONFIG
 CERTS_DIR = nn_config.CERTS_DIR
 PWA_DIR = Path(CFG["web_dir"])
 TOKEN_FILE = nn_config.TOKEN_FILE
+APP_VERSION = nn_config.read_app_version("1.1.0")
 # 自建中继（可选）。留空则不建立中继通道，只支持局域网直连。
 RELAY_HOST = CFG["relay"]["host"]
 RELAY_PORT = int(CFG["relay"]["port"])
@@ -57,6 +83,33 @@ REQUIRE_SECURE_CTRL = bool((CFG.get("nnp2") or {}).get("require_secure_ctrl", Fa
 HTTP_PORT = int(CFG["http_port"])
 HTTPS_PORT = int(CFG["https_port"])
 SUNSHINE_PORT = int((CFG.get("sunshine") or {}).get("port", 47984))
+
+MAX_TERMINAL_OUTPUT_CHARS = 1_048_576  # 1 MiB cap to prevent OOM
+MAX_WS_CTRL_BYTES = 256 * 1024         # 256 KiB per WS control message
+MAX_RELAY_RPC_RESP_BYTES = 20 * 1024 * 1024  # 20 MiB (< 32 MiB WS frame after base64)
+MAX_UPLOAD_BYTES = max(1, int(os.environ.get("NN_MAX_UPLOAD_MB", "512") or "512")) * 1024 * 1024
+
+_LOCAL_CLIENT_HOSTS = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
+_LOCAL_HOST_RE = re.compile(r"^(127\.0\.0\.1|localhost|\[::1\])(?::([1-9][0-9]{0,4}))?$", re.IGNORECASE)
+_PAIR_SECURITY_HEADERS = {
+    "Cache-Control": "no-store, no-cache, must-revalidate",
+    "Pragma": "no-cache",
+    "X-Frame-Options": "DENY",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": (
+        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+        "img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+    ),
+}
+_CORS_HEADER_NAMES = {
+    b"access-control-allow-origin",
+    b"access-control-allow-credentials",
+    b"access-control-allow-methods",
+    b"access-control-allow-headers",
+    b"access-control-expose-headers",
+    b"access-control-max-age",
+}
 
 
 def choose_source_ipv4(target_ip: str) -> Optional[str]:
@@ -83,6 +136,117 @@ def verify_token(
     if not _is_valid_token(supplied):
         raise HTTPException(status_code=401, detail="Invalid or missing nn-remote token")
     return True
+
+
+def _is_pair_path(path: str) -> bool:
+    if not path:
+        return False
+    norm = posixpath.normpath(unquote(path).replace("\\", "/"))
+    return norm in ("/pair", "/nn/pair") or norm.startswith("/pair/") or norm.startswith("/nn/pair/")
+
+
+def _allowed_pair_ports(request: Request) -> set[int]:
+    ports = {int(HTTP_PORT), int(HTTPS_PORT), 80, 443}
+    srv = request.scope.get("server")
+    if isinstance(srv, (tuple, list)) and len(srv) >= 2 and isinstance(srv[1], int) and 1 <= srv[1] <= 65535:
+        ports.add(int(srv[1]))
+    return ports
+
+
+def _parse_local_host_header(raw_host: str, allowed_ports: set[int]) -> Optional[tuple[str, Optional[int]]]:
+    """Strictly validate Host header against loopback names and allowed ports (anti-DNS-rebinding)."""
+    if not raw_host or any(c.isspace() for c in raw_host):
+        return None
+    m = _LOCAL_HOST_RE.match(raw_host)
+    if not m:
+        return None
+    host_name = m.group(1).lower()
+    if host_name == "[::1]":
+        host_name = "::1"
+    port_str = m.group(2)
+    if port_str is not None:
+        port = int(port_str)
+        if port < 1 or port > 65535 or port not in allowed_ports:
+            return None
+        return host_name, port
+    return host_name, None
+
+
+def _origin_matches_local_host(url_str: str, expected_host: str, expected_port: Optional[int], default_scheme: str) -> bool:
+    """Return True iff Origin/Referer URL is strictly same-origin with the validated localhost Host."""
+    if not url_str or url_str.strip().lower() == "null":
+        return False
+    try:
+        parsed = urlparse(url_str.strip())
+    except Exception:
+        return False
+    if parsed.scheme not in ("http", "https"):
+        return False
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    host = (parsed.hostname or "").lower()
+    if host not in ("127.0.0.1", "localhost", "::1") or host != expected_host:
+        return False
+    try:
+        u_port = parsed.port
+    except ValueError:
+        return False
+    eff_origin_port = u_port if u_port is not None else (443 if parsed.scheme == "https" else 80)
+    eff_req_port = expected_port if expected_port is not None else (443 if default_scheme == "https" else 80)
+    return eff_origin_port == eff_req_port
+
+
+def _validate_pair_request(request: Request) -> None:
+    """Enforce loopback client, strict loopback Host header, and same-origin Origin/Referer on /pair."""
+    if request.client is None or request.client.host not in _LOCAL_CLIENT_HOSTS:
+        raise HTTPException(status_code=403, detail="pair code is only shown on localhost")
+
+    host_values = request.headers.getlist("host")
+    if len(host_values) != 1:
+        raise HTTPException(status_code=403, detail="invalid Host header")
+
+    parsed_host = _parse_local_host_header(host_values[0], _allowed_pair_ports(request))
+    if parsed_host is None:
+        raise HTTPException(status_code=403, detail="Host header not allowed for /pair")
+    req_host, req_port = parsed_host
+    req_scheme = (request.scope.get("scheme") or "http").lower()
+
+    sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+    if sec_fetch_site and sec_fetch_site not in ("none", "same-origin"):
+        raise HTTPException(status_code=403, detail="cross-site request rejected")
+
+    origin = request.headers.get("origin")
+    if origin is not None:
+        if not _origin_matches_local_host(origin, req_host, req_port, req_scheme):
+            raise HTTPException(status_code=403, detail="cross-origin request rejected")
+
+    referer = request.headers.get("referer")
+    if referer is not None:
+        if not _origin_matches_local_host(referer, req_host, req_port, req_scheme):
+            raise HTTPException(status_code=403, detail="cross-origin referer rejected")
+
+
+def _sanitize_relay_rpc_path(raw_path: object) -> Optional[str]:
+    """Validate tunneled relay RPC path: strictly normalized under /api/, zero traversal."""
+    if not isinstance(raw_path, str) or not raw_path:
+        return None
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_path):
+        return None
+    if "?" in raw_path or "#" in raw_path or "\\" in raw_path:
+        return None
+    decoded = unquote(raw_path)
+    if "\\" in decoded or ".." in decoded.split("/") or ".." in raw_path.split("/"):
+        return None
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in decoded):
+        return None
+    if not raw_path.startswith("/"):
+        return None
+    norm = posixpath.normpath(decoded)
+    if norm != decoded.rstrip("/") and not (decoded.endswith("/") and norm == decoded[:-1]):
+        return None
+    if not norm.startswith("/api/"):
+        return None
+    return norm
 
 
 def get_local_ips() -> list[str]:
@@ -182,8 +346,9 @@ def _relay_tls_ready() -> bool:
 
 @asynccontextmanager
 async def lifespan(app_inst: FastAPI):
-    global _MAIN_LOOP, _LIFESPAN_REFS
+    global _MAIN_LOOP, _LIFESPAN_REFS, _rpc_http_session
     _LIFESPAN_REFS += 1
+    ime_w = platform_backend.get_ime_watcher()
     if _LIFESPAN_REFS == 1:
         _boost_host_process_priority()
         _MAIN_LOOP = asyncio.get_running_loop()
@@ -191,12 +356,12 @@ async def lifespan(app_inst: FastAPI):
                                  require_secure_ctrl=REQUIRE_SECURE_CTRL)
         print("[nn] 配对码（在手机 App「我的 → 设置」的密钥框里粘贴，含访问令牌，勿外传）：\n"
               + nn_config.pair_code(API_TOKEN), flush=True)
-        win_ime_watch.ime_watcher.configure(
+        ime_w.configure(
             rect_provider=lambda: webrtc_stream.rtc_manager._get_display_rect(None),
             cursor_provider=webrtc_stream.get_cursor_shape,
         )
-        win_ime_watch.ime_watcher.add_listener(_broadcast_server_event)
-        win_ime_watch.ime_watcher.start()
+        ime_w.add_listener(_broadcast_server_event)
+        ime_w.start()
         if RELAY_HOST and _relay_tls_ready():
             _RELAY_TASKS[:] = [asyncio.create_task(relay_bridge_loop()), asyncio.create_task(relay_stream_loop())]
     try:
@@ -204,21 +369,83 @@ async def lifespan(app_inst: FastAPI):
     finally:
         _LIFESPAN_REFS -= 1
         if _LIFESPAN_REFS == 0:
-            win_ime_watch.ime_watcher.stop()
+            ime_w.stop()
             for t in _RELAY_TASKS:
                 t.cancel()
             _RELAY_TASKS.clear()
             udp_p2p.p2p_server.stop()
+            try:
+                webrtc_stream.live_frame_hub.stop()
+            except Exception:
+                pass
+            try:
+                await webrtc_stream.rtc_manager.close_all()
+            except Exception:
+                pass
+            if _rpc_http_session is not None and not _rpc_http_session.closed:
+                try:
+                    await _rpc_http_session.close()
+                except Exception:
+                    pass
+                _rpc_http_session = None
 
 
-app = FastAPI(title="NN-Remote Host Agent", version="1.0.1", lifespan=lifespan)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+class _PathAwareCORSMiddleware:
+    """Applies permissive CORS to API/PWA paths while strictly isolating /pair from CORS.
+
+    Guarantees that malicious external origins can NEVER read /pair (even via preflight
+    or simple GET), never receive Access-Control-Allow-Origin headers on /pair, and
+    always receive Cache-Control: no-store, X-Frame-Options: DENY, and strict CSP.
+    """
+
+    def __init__(self, inner_app):
+        self.inner_app = inner_app
+        self.cors_app = CORSMiddleware(
+            inner_app,
+            allow_origins=["*"],
+            allow_credentials=False,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.inner_app(scope, receive, send)
+            return
+
+        path = scope.get("path", "")
+        if not _is_pair_path(path):
+            await self.cors_app(scope, receive, send)
+            return
+
+        # Reject CORS preflight (OPTIONS) to /pair outright with zero ACAO headers.
+        if (scope.get("method") or "").upper() == "OPTIONS":
+            resp = JSONResponse(
+                status_code=403,
+                content={"detail": "CORS preflight forbidden on /pair"},
+                headers=dict(_PAIR_SECURITY_HEADERS),
+            )
+            await resp(scope, receive, send)
+            return
+
+        async def send_hardened(message):
+            if message.get("type") == "http.response.start":
+                raw_headers = [
+                    (k, v)
+                    for (k, v) in message.get("headers", [])
+                    if k.lower() not in _CORS_HEADER_NAMES
+                ]
+                existing = {k.lower() for k, _ in raw_headers}
+                for hk, hv in _PAIR_SECURITY_HEADERS.items():
+                    if hk.lower().encode("latin-1") not in existing:
+                        raw_headers.append((hk.encode("latin-1"), hv.encode("latin-1")))
+                message = {**message, "headers": raw_headers}
+            await send(message)
+
+        await self.inner_app(scope, receive, send_hardened)
+
+
+app = FastAPI(title="NN-Remote Host Agent", version=APP_VERSION, lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -226,6 +453,10 @@ async def strip_nn_api_prefix(request: Request, call_next):
     if request.scope.get("path", "").startswith("/nn/api/"):
         request.scope["path"] = request.scope["path"][3:]
     return await call_next(request)
+
+
+# Outer wrapper so /pair is completely isolated before any route/CORS layer
+app.add_middleware(_PathAwareCORSMiddleware)
 
 
 class TextInputReq(BaseModel):
@@ -286,23 +517,62 @@ class AppLaunchReq(BaseModel):
     app: str
 
 
+def _kill_process_tree(proc: subprocess.Popen) -> None:
+    try:
+        if sys.platform == "win32":
+            subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                capture_output=True,
+                timeout=3,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                check=False,
+            )
+        else:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
 @app.post("/api/terminal/exec", dependencies=[Depends(verify_token)])
 def api_terminal_exec(req: TerminalExecReq):
     work_dir = req.cwd.strip() if req.cwd and os.path.isdir(req.cwd.strip()) else str(Path.home())
-    try:
-        res = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", req.cmd],
-            cwd=work_dir,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=20,
+    cmd_text = req.cmd or ""
+    argv = platform_backend.build_terminal_command(cmd_text)
+    popen_kwargs: dict = {
+        "cwd": work_dir,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+    }
+    if sys.platform == "win32":
+        popen_kwargs["creationflags"] = (
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
         )
-        out = (res.stdout or "") + (res.stderr or "")
-        return {"ok": True, "output": out, "code": res.returncode, "cwd": work_dir}
+    else:
+        popen_kwargs["start_new_session"] = True
+
+    proc: Optional[subprocess.Popen] = None
+    try:
+        proc = subprocess.Popen(argv, **popen_kwargs)
+        stdout, stderr = proc.communicate(timeout=20)
+        out = (stdout or "") + (stderr or "")
+        if len(out) > MAX_TERMINAL_OUTPUT_CHARS:
+            out = out[:MAX_TERMINAL_OUTPUT_CHARS] + "\n[输出已截断，超过 1MB 上限]\n"
+        return {"ok": True, "output": out, "code": proc.returncode, "cwd": work_dir}
     except subprocess.TimeoutExpired:
-        return {"ok": False, "output": "[命令执行超时 20s]\n", "code": -1, "cwd": work_dir}
+        if proc is not None:
+            _kill_process_tree(proc)
+            try:
+                proc.communicate(timeout=2)
+            except Exception:
+                pass
+        return {"ok": False, "output": "[命令执行超时 20s，已终止进程树]\n", "code": -1, "cwd": work_dir}
     except Exception as e:
         return {"ok": False, "output": f"[执行异常] {e}\n", "code": -1, "cwd": work_dir}
 
@@ -310,26 +580,21 @@ def api_terminal_exec(req: TerminalExecReq):
 @app.post("/api/apps/launch", dependencies=[Depends(verify_token)])
 def api_apps_launch(req: AppLaunchReq):
     key = (req.app or "").strip().lower()
-    mapping = {
-        "explorer": ["explorer.exe"],
-        "browser": ["cmd", "/c", "start", "", "https://www.bing.com"],
-        "taskmgr": ["taskmgr.exe"],
-        "notepad": ["notepad.exe"],
-        "calc": ["calc.exe"],
-        "cmd": ["cmd", "/c", "start", "powershell.exe"],
-    }
-    args = mapping.get(key)
+    args = platform_backend.build_app_launch_command(key)
     if not args:
-        raise HTTPException(status_code=400, detail=f"Unsupported app: {key}")
+        raise HTTPException(status_code=400, detail=f"Unsupported or unavailable app: {key}")
     try:
-        subprocess.Popen(
-            args,
-            creationflags=0x00000008 | 0x00000200,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            close_fds=True,
-        )
+        popen_kwargs: dict = {
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+            "close_fds": True,
+        }
+        if sys.platform == "win32":
+            popen_kwargs["creationflags"] = 0x00000008 | 0x00000200
+        else:
+            popen_kwargs["start_new_session"] = True
+        subprocess.Popen(args, **popen_kwargs)
         return {"ok": True, "app": key}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -346,33 +611,462 @@ _GPU_NAME: Optional[str] = None
 def _gpu_name() -> str:
     global _GPU_NAME
     if _GPU_NAME is None:
-        try:
-            out = subprocess.run(
-                ["powershell", "-NoProfile", "-Command",
-                 "(Get-CimInstance Win32_VideoController | Select-Object -First 1).Name"],
-                capture_output=True, text=True, timeout=5,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-            _GPU_NAME = out.stdout.strip() or "unknown"
-        except Exception:
-            _GPU_NAME = "unknown"
+        _GPU_NAME = platform_backend.get_gpu_name()
     return _GPU_NAME
+
+
+def _render_pair_html(code: str, hostname: str, plat_name: str, lan_ips: list[str]) -> str:
+    """Render UI Moments monochrome quiet-luxury local pairing page (zero external requests, zero Emoji)."""
+    qr_markup = qr_svg.render_qr_svg(
+        code,
+        quiet_zone=4,
+        dark_color="#111113",
+        light_color="#ffffff",
+        size_px=224,
+    )
+    esc_code = _html.escape(code, quote=True)
+    esc_host = _html.escape(hostname or "nn-host", quote=True)
+    esc_plat = _html.escape(plat_name, quote=True)
+    esc_ver = _html.escape(APP_VERSION, quote=True)
+    lan_text = _html.escape(
+        f"{lan_ips[0]}:{HTTP_PORT}" if lan_ips else f"127.0.0.1:{HTTP_PORT}",
+        quote=True,
+    )
+
+    return f"""<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>nn远程 · 本机配对</title>
+<script>
+(function(){{
+  var s=window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';
+  try{{var saved=localStorage.getItem('nn_pair_theme');if(saved==='light'||saved==='dark')s=saved;}}catch(e){{}}
+  document.documentElement.dataset.theme=s;
+}})();
+</script>
+<style>
+:root, :root[data-theme="dark"] {{
+  color-scheme: dark;
+  --c-bg: #0b0b0c;
+  --c-bg-2: #111113;
+  --c-surface: #161618;
+  --c-surface-2: #222225;
+  --c-fg: #fafafa;
+  --c-fg-2: #c8c8cd;
+  --c-fg-3: #96969d;
+  --c-line: rgb(250 250 250 / .09);
+  --c-line-2: rgb(250 250 250 / .20);
+  --accent: #fafafa;
+  --on-accent: #0b0b0c;
+  --accent-soft: rgb(250 250 250 / .08);
+  --brand: #5b8fff;
+  --brand-soft: rgb(91 143 255 / .14);
+  --ok: #4ade80;
+  --warn-fg: #ffd27a;
+  --warn-bg: rgb(255 210 122 / .08);
+  --warn-line: rgb(255 210 122 / .22);
+  --shadow: 0 1px 2px rgb(0 0 0 / .55), 0 18px 44px -16px rgb(0 0 0 / .65);
+  --f-sans: Geist, 'PingFang SC', 'HarmonyOS Sans SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', 'Noto Sans CJK SC', system-ui, sans-serif;
+  --f-mono: 'Geist Mono', ui-monospace, 'SFMono-Regular', Consolas, monospace;
+  --r-sm: 10px;
+  --r-md: 16px;
+  --r-lg: 22px;
+  --r-pill: 999px;
+  --ease: cubic-bezier(.16, 1, .3, 1);
+  --spring: cubic-bezier(.3, 1.45, .5, 1);
+}}
+:root[data-theme="light"] {{
+  color-scheme: light;
+  --c-bg: #fafafa;
+  --c-bg-2: #ffffff;
+  --c-surface: #f2f2f3;
+  --c-surface-2: #e7e7e9;
+  --c-fg: #18181b;
+  --c-fg-2: #45454b;
+  --c-fg-3: #6b6b72;
+  --c-line: rgb(24 24 27 / .09);
+  --c-line-2: rgb(24 24 27 / .20);
+  --accent: #18181b;
+  --on-accent: #fafafa;
+  --accent-soft: rgb(24 24 27 / .06);
+  --brand: #3a7bfc;
+  --brand-soft: rgb(58 123 252 / .10);
+  --ok: #16a34a;
+  --warn-fg: #92400e;
+  --warn-bg: rgb(217 119 6 / .08);
+  --warn-line: rgb(217 119 6 / .24);
+  --shadow: 0 1px 2px rgb(0 0 0 / .06), 0 16px 38px -18px rgb(24 24 27 / .18);
+}}
+::view-transition-old(root), ::view-transition-new(root) {{
+  animation-duration: .32s;
+  animation-timing-function: cubic-bezier(.4, 0, .2, 1);
+}}
+* {{ box-sizing: border-box; }}
+html, body {{ margin: 0; padding: 0; min-height: 100%; }}
+body {{
+  background: var(--c-bg);
+  color: var(--c-fg);
+  font: 400 14px/1.6 var(--f-sans);
+  -webkit-font-smoothing: antialiased;
+  font-synthesis: none;
+  display: grid;
+  place-items: center;
+  padding: clamp(16px, 4vw, 36px);
+}}
+.shell {{
+  width: 100%;
+  max-width: 520px;
+  background: var(--c-bg-2);
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+  contain: layout paint;
+}}
+.topbar {{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--c-line);
+}}
+.brand {{
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}}
+.brand-mark {{
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--c-surface);
+  border: 1px solid var(--c-line);
+  display: grid;
+  place-items: center;
+  color: var(--brand);
+  flex: none;
+}}
+.brand-title {{
+  font-size: 15px;
+  font-weight: 620;
+  letter-spacing: -.01em;
+  margin: 0;
+  white-space: nowrap;
+}}
+.eyebrow {{
+  font: 500 11px/1.2 var(--f-mono);
+  color: var(--c-fg-3);
+  font-variant-numeric: tabular-nums;
+}}
+.icon-btn {{
+  width: 38px;
+  height: 38px;
+  min-width: 38px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--c-line);
+  background: var(--c-surface);
+  color: var(--c-fg-2);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: border-color .2s var(--ease), color .2s var(--ease), transform .2s var(--spring);
+}}
+.icon-btn svg {{
+  grid-area: 1 / 1;
+  transition: opacity .22s var(--ease), transform .28s var(--spring);
+}}
+.icon-btn .ic-moon {{ opacity: 0; transform: rotate(-25deg) scale(.8); }}
+:root[data-theme="light"] .icon-btn .ic-sun {{ opacity: 0; transform: rotate(25deg) scale(.8); }}
+:root[data-theme="light"] .icon-btn .ic-moon {{ opacity: 1; transform: none; }}
+.icon-btn:hover {{ border-color: var(--c-line-2); color: var(--c-fg); }}
+.icon-btn:active {{ transform: scale(.93); }}
+.icon-btn:focus-visible, .copy-btn:focus-visible, .code-box:focus-visible {{
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}}
+.stage {{
+  background: var(--c-surface);
+  border-bottom: 1px solid var(--c-line);
+  padding: 28px 20px 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+}}
+.qr-pad {{
+  background: #ffffff;
+  border-radius: var(--r-md);
+  padding: 12px;
+  border: 1px solid rgb(24 24 27 / .10);
+  box-shadow: 0 8px 24px -12px rgb(0 0 0 / .45);
+  line-height: 0;
+}}
+.qr-pad svg {{
+  display: block;
+  width: min(224px, 62vw);
+  height: auto;
+}}
+.meta-row {{
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}}
+.pill-tag {{
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--c-line);
+  background: var(--c-bg-2);
+  color: var(--c-fg-2);
+  font: 500 11px/1.2 var(--f-mono);
+  font-variant-numeric: tabular-nums;
+}}
+.dot {{
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ok);
+  flex: none;
+}}
+.body {{
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}}
+.desc {{
+  margin: 0;
+  color: var(--c-fg-2);
+  font-size: 13px;
+  line-height: 1.65;
+  text-wrap: pretty;
+}}
+.code-box {{
+  width: 100%;
+  min-height: 92px;
+  resize: none;
+  padding: 12px 14px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--c-line);
+  background: var(--c-surface);
+  color: var(--c-fg);
+  font: 400 12px/1.55 var(--f-mono);
+  word-break: break-all;
+  transition: border-color .2s var(--ease);
+}}
+.code-box:hover {{ border-color: var(--c-line-2); }}
+.actions {{
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}}
+.copy-btn {{
+  flex: 1;
+  min-height: 44px;
+  padding: 0 18px;
+  border-radius: var(--r-pill);
+  border: 1px solid transparent;
+  background: var(--accent);
+  color: var(--on-accent);
+  font: 560 13.5px/1 var(--f-sans);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  transition: transform .22s var(--spring), opacity .2s var(--ease), background-color .2s var(--ease);
+}}
+.copy-btn:hover {{ opacity: .92; }}
+.copy-btn:active {{ transform: scale(.96); }}
+.copy-btn.copied {{
+  background: var(--brand);
+  color: #ffffff;
+}}
+.ic-stack {{
+  display: grid;
+  width: 16px;
+  height: 16px;
+}}
+.ic-stack svg {{
+  grid-area: 1 / 1;
+  transition: opacity .22s var(--ease), transform .28s var(--spring);
+}}
+.ic-check {{
+  opacity: 0;
+  transform: scale(.7);
+}}
+.ic-check path {{
+  stroke-dasharray: 24;
+  stroke-dashoffset: 24;
+  transition: stroke-dashoffset .34s var(--ease) .06s;
+}}
+.copy-btn.copied .ic-copy {{
+  opacity: 0;
+  transform: scale(.7);
+}}
+.copy-btn.copied .ic-check {{
+  opacity: 1;
+  transform: scale(1);
+}}
+.copy-btn.copied .ic-check path {{
+  stroke-dashoffset: 0;
+}}
+.notice {{
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 13px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--warn-line);
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  font-size: 12px;
+  line-height: 1.55;
+}}
+.notice svg {{
+  flex: none;
+  margin-top: 2px;
+}}
+@media (pointer: coarse) {{
+  .icon-btn {{ width: 44px; height: 44px; min-width: 44px; }}
+  .code-box {{ font-size: 16px; }}
+}}
+@media (prefers-reduced-motion: reduce) {{
+  *, *::before, *::after {{
+    animation-duration: .001ms !important;
+    transition-duration: .001ms !important;
+  }}
+}}
+</style>
+</head>
+<body>
+<main class="shell" aria-label="nn远程本机配对">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="4" width="18" height="12" rx="2"/>
+          <path d="M8 20h8M12 16v4"/>
+        </svg>
+      </div>
+      <div>
+        <h1 class="brand-title">nn远程 · 本机配对</h1>
+        <div class="eyebrow">LOCALHOST ONLY · v{esc_ver}</div>
+      </div>
+    </div>
+    <button type="button" id="themeBtn" class="icon-btn" aria-label="切换深浅主题" title="切换主题">
+      <svg class="ic-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+      </svg>
+      <svg class="ic-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+      </svg>
+    </button>
+  </header>
+
+  <section class="stage" aria-label="配对二维码">
+    <div class="qr-pad">{qr_markup}</div>
+    <div class="meta-row">
+      <span class="pill-tag"><span class="dot" aria-hidden="true"></span>{esc_host}</span>
+      <span class="pill-tag">{esc_plat}</span>
+      <span class="pill-tag">{lan_text}</span>
+    </div>
+  </section>
+
+  <section class="body">
+    <p class="desc">使用手机客户端扫码，或复制下方 <code style="font-family:var(--f-mono)">nn1:</code> 配对密钥并粘贴到客户端「添加设备 / 连接设置」中。</p>
+    <textarea id="pairCode" class="code-box" readonly spellcheck="false" aria-label="nn1 配对密钥">{esc_code}</textarea>
+    <div class="actions">
+      <button type="button" id="copyBtn" class="copy-btn">
+        <span class="ic-stack" aria-hidden="true">
+          <svg class="ic-copy" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="9" y="9" width="13" height="13" rx="2"/>
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+          </svg>
+          <svg class="ic-check" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5 13l4 4L19 7"/>
+          </svg>
+        </span>
+        <span id="copyLabel">复制配对密钥</span>
+      </button>
+    </div>
+    <div class="notice" role="note">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+        <path d="M12 8v4M12 16h.01"/>
+      </svg>
+      <span>安全提示：此二维码与密钥包含本机完整控制令牌，等同于主机密码。本页面仅限本机回环访问，禁止任何跨站读取，请勿截图或分享给他人。</span>
+    </div>
+  </section>
+</main>
+<script>
+(function(){{
+  var btn=document.getElementById('copyBtn');
+  var lbl=document.getElementById('copyLabel');
+  var box=document.getElementById('pairCode');
+  var timer=0;
+  function markCopied(){{
+    btn.classList.add('copied');
+    lbl.textContent='已复制到剪贴板';
+    clearTimeout(timer);
+    timer=setTimeout(function(){{
+      btn.classList.remove('copied');
+      lbl.textContent='复制配对密钥';
+    }},2000);
+  }}
+  btn.addEventListener('click',function(){{
+    var val=box.value;
+    if(navigator.clipboard&&navigator.clipboard.writeText){{
+      navigator.clipboard.writeText(val).then(markCopied,function(){{
+        box.focus();box.select();try{{document.execCommand('copy');markCopied();}}catch(e){{}}
+      }});
+    }}else{{
+      box.focus();box.select();try{{document.execCommand('copy');markCopied();}}catch(e){{}}
+    }}
+  }});
+  box.addEventListener('click',function(){{box.select();}});
+  var tBtn=document.getElementById('themeBtn');
+  function syncAria(){{
+    var isLight=document.documentElement.dataset.theme==='light';
+    tBtn.setAttribute('aria-pressed',isLight?'true':'false');
+  }}
+  syncAria();
+  tBtn.addEventListener('click',function(){{
+    var next=document.documentElement.dataset.theme==='light'?'dark':'light';
+    var apply=function(){{
+      document.documentElement.dataset.theme=next;
+      try{{localStorage.setItem('nn_pair_theme',next);}}catch(e){{}}
+      syncAria();
+    }};
+    var reduce=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if(document.startViewTransition&&!reduce){{document.startViewTransition(apply);}}else{{apply();}}
+  }});
+}})();
+</script>
+</body>
+</html>"""
 
 
 @app.get("/pair")
 def pair_page(request: Request):
-    """只允许本机访问：显示手机端配对码。"""
-    if request.client is None or request.client.host not in ("127.0.0.1", "::1"):
-        raise HTTPException(status_code=403, detail="pair code is only shown on localhost")
+    """只允许本机同源访问：展示纯本地高清 QR 二维码与配对密钥。"""
+    _validate_pair_request(request)
     code = nn_config.pair_code(API_TOKEN)
-    html = (
-        "<!doctype html><meta charset=utf-8><title>nn 远程 · 配对</title>"
-        "<body style='font:15px system-ui;max-width:640px;margin:48px auto;color:#18181b'>"
-        "<h2>手机端配对码</h2><p>在手机 App「我的 → 设置」的连接密钥框里粘贴下面整段文字。它包含访问令牌，请勿发给他人。</p>"
-        f"<textarea readonly style='width:100%;height:140px;font:13px monospace'>{code}</textarea>"
-        "</body>"
+    html = _render_pair_html(
+        code=code,
+        hostname=platform.node(),
+        plat_name=platform_backend.platform_name(),
+        lan_ips=get_local_ips(),
     )
-    return Response(content=html, media_type="text/html")
+    return Response(content=html, media_type="text/html; charset=utf-8", headers=dict(_PAIR_SECURITY_HEADERS))
 
 
 @app.get("/api/ping")
@@ -425,22 +1119,28 @@ def ice_servers():
 
 @app.get("/api/info", dependencies=[Depends(verify_token)])
 def host_info():
-    displays = win_display.list_displays()
+    disp = platform_backend.get_display_backend()
+    inp = platform_backend.get_input_backend()
+    ime_w = platform_backend.get_ime_watcher()
+    displays = disp.list_displays()
     return {
         "ok": True,
         "hostname": platform.node(),
+        "os": sys.platform,
+        "platform_name": platform_backend.platform_name(),
+        "version": APP_VERSION,
         "gpu": _gpu_name(),
         "ips": get_local_ips(),
         "sunshine_port": SUNSHINE_PORT,
         "agent_http_port": HTTP_PORT,
         "agent_https_port": HTTPS_PORT,
         "displays": displays,
-        "privacy": win_display.privacy_overlay.status(),
+        "privacy": disp.privacy_overlay.status(),
         "upload_dir": str(file_manager.UPLOAD_DIR),
         "p2p": udp_p2p.p2p_server.status(),
-        "cursor_pos": win_input.get_cursor_pos(),
-        "last_mouse": win_input.get_last_mouse_event(),
-        "ime": win_ime_watch.ime_watcher.get_state(),
+        "cursor_pos": inp.get_cursor_pos(),
+        "last_mouse": inp.get_last_mouse_event(),
+        "ime": ime_w.get_state(),
         "stream": {
             **webrtc_stream.live_frame_hub.get_stream_params(),
             **webrtc_stream.live_frame_hub.get_stats(),
@@ -484,20 +1184,21 @@ def preview_jpg(
 
 @app.post("/api/input/text", dependencies=[Depends(verify_token)])
 def api_input_text(req: TextInputReq):
-    sent = win_input.send_unicode_text(req.text)
+    sent = platform_backend.get_input_backend().send_unicode_text(req.text)
     return {"ok": True, "sent": sent, "length": len(req.text)}
 
 
 @app.post("/api/input/mouse", dependencies=[Depends(verify_token)])
 def api_input_mouse(req: MouseInputReq):
-    rect = None
+    inp = platform_backend.get_input_backend()
+    ime_w = platform_backend.get_ime_watcher()
     disp_idx = (
         req.display_index
         if req.display_index is not None
         else webrtc_stream.live_frame_hub.get_stream_params().get("display_index", 0)
     )
     rect = webrtc_stream.rtc_manager.get_display_rect(disp_idx)
-    sent = win_input.send_mouse(
+    sent = inp.send_mouse(
         req.event,
         dx=req.dx,
         dy=req.dy,
@@ -509,22 +1210,23 @@ def api_input_mouse(req: MouseInputReq):
         display_rect=rect,
     )
     if req.event.lower() in ("click_abs", "dblclick_abs", "up_abs", "click", "up") and req.button.lower() == "left":
-        win_ime_watch.ime_watcher.notify_click(req.nx, req.ny, webrtc_stream.get_cursor_shape())
+        ime_w.notify_click(req.nx, req.ny, webrtc_stream.get_cursor_shape())
     return {"ok": True, "sent": sent}
 
 
 @app.post("/api/input/key", dependencies=[Depends(verify_token)])
 def api_input_key(req: KeyInputReq):
-    vk = win_input.resolve_vk(req.key)
+    inp = platform_backend.get_input_backend()
+    vk = inp.resolve_vk(req.key)
     if vk is None:
         raise HTTPException(status_code=400, detail=f"Unsupported key: {req.key}")
-    sent = win_input.send_key_event(vk, action=req.action, modifiers=req.modifiers)
+    sent = inp.send_key_event(vk, action=req.action, modifiers=req.modifiers)
     return {"ok": True, "vk": vk, "sent": sent}
 
 
 @app.post("/api/system/action", dependencies=[Depends(verify_token)])
 def api_system_action(req: SystemActionReq):
-    res = win_input.run_system_action(req.action)
+    res = platform_backend.get_input_backend().run_system_action(req.action)
     if not res.get("ok"):
         raise HTTPException(status_code=400, detail=res.get("error", "Action failed"))
     return res
@@ -532,37 +1234,39 @@ def api_system_action(req: SystemActionReq):
 
 @app.get("/api/clipboard", dependencies=[Depends(verify_token)])
 def api_get_clipboard():
-    return {"ok": True, "text": win_input.get_clipboard_text()}
+    return {"ok": True, "text": platform_backend.get_input_backend().get_clipboard_text()}
 
 
 @app.post("/api/clipboard", dependencies=[Depends(verify_token)])
 def api_set_clipboard(req: ClipboardReq):
-    ok = win_input.set_clipboard_text(req.text)
+    ok = platform_backend.get_input_backend().set_clipboard_text(req.text)
     return {"ok": ok}
 
 
 @app.get("/api/displays", dependencies=[Depends(verify_token)])
 def api_list_displays():
+    disp = platform_backend.get_display_backend()
     return {
         "ok": True,
-        "displays": win_display.list_displays(),
-        "privacy": win_display.privacy_overlay.status(),
+        "displays": disp.list_displays(),
+        "privacy": disp.privacy_overlay.status(),
     }
 
 
 @app.post("/api/displays/mode", dependencies=[Depends(verify_token)])
 def api_display_mode(req: DisplayModeReq):
+    disp = platform_backend.get_display_backend()
     act = req.action.lower()
     if act == "adapt":
-        return win_display.adapt_for_phone(req.width or 2400, req.height or 1080, req.fps, req.device_name)
+        return disp.adapt_for_phone(req.width or 2400, req.height or 1080, req.fps, req.device_name)
     if act == "restore":
-        return win_display.restore_resolution()
+        return disp.restore_resolution()
     if act == "privacy":
-        return {"ok": True, **win_display.privacy_overlay.set_enabled(bool(req.enabled))}
+        return {"ok": True, **disp.privacy_overlay.set_enabled(bool(req.enabled))}
     if act == "set":
         if not req.width or not req.height:
             raise HTTPException(status_code=400, detail="width and height required")
-        return win_display.apply_resolution(req.device_name or "", req.width, req.height, req.fps)
+        return disp.apply_resolution(req.device_name or "", req.width, req.height, req.fps)
     raise HTTPException(status_code=400, detail=f"Unknown display action: {req.action}")
 
 
@@ -590,19 +1294,35 @@ def api_files_download(path: str = Query(...)):
 @app.post("/api/files/upload", dependencies=[Depends(verify_token)])
 async def api_files_upload(file: UploadFile = File(...), dest_dir: Optional[str] = Query(default=None)):
     try:
-        folder = file_manager.safe_resolve(dest_dir) if dest_dir else file_manager.UPLOAD_DIR
-        folder.mkdir(parents=True, exist_ok=True)
+        if dest_dir:
+            folder = file_manager.safe_resolve(dest_dir)
+            folder.mkdir(parents=True, exist_ok=True)
+        else:
+            folder = file_manager.ensure_upload_dir()
         target, safe_name = file_manager.safe_upload_target(folder, file.filename)
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
+
+    tmp_path = target.parent / f".nn_upload_{uuid.uuid4().hex}.tmp"
     size = 0
-    with open(target, "wb") as out:
-        while True:
-            chunk = await file.read(1024 * 512)
-            if not chunk:
-                break
-            out.write(chunk)
-            size += len(chunk)
+    try:
+        with open(tmp_path, "wb") as out:
+            while True:
+                chunk = await file.read(1024 * 512)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > MAX_UPLOAD_BYTES:
+                    raise HTTPException(status_code=413, detail="Uploaded file exceeds size limit")
+                await asyncio.to_thread(out.write, chunk)
+        os.replace(tmp_path, target)
+    except Exception:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+        raise
     return {"ok": True, "path": str(target), "name": safe_name, "size": size}
 
 
@@ -688,15 +1408,26 @@ async def ws_control(websocket: WebSocket, token: Optional[str] = Query(default=
     try:
         while True:
             raw = await websocket.receive_text()
-            msg = json.loads(raw)
-            t = msg.get("t")
-            if t == "stream_cfg" and "display_index" in msg and msg["display_index"] is not None:
-                sess_display_idx = max(0, int(msg["display_index"]))
-            elif t == "mouse_abs" and msg.get("display_index") is None:
-                msg["display_index"] = sess_display_idx
-            resp = webrtc_stream.rtc_manager.dispatch_control(msg)
-            if resp is not None:
-                await websocket.send_text(json.dumps(resp))
+            if len(raw.encode("utf-8", errors="ignore")) > MAX_WS_CTRL_BYTES:
+                continue
+            try:
+                msg = json.loads(raw)
+                if not isinstance(msg, dict):
+                    continue
+                t = msg.get("t")
+                if t == "stream_cfg" and msg.get("display_index") is not None:
+                    try:
+                        sess_display_idx = max(0, int(msg["display_index"]))
+                    except (TypeError, ValueError):
+                        pass
+                elif t == "mouse_abs" and msg.get("display_index") is None:
+                    msg["display_index"] = sess_display_idx
+                resp = webrtc_stream.rtc_manager.dispatch_control(msg)
+                if resp is not None:
+                    await websocket.send_text(json.dumps(resp))
+            except (json.JSONDecodeError, ValueError, TypeError):
+                # Ignore malformed single message without dropping the whole control channel
+                continue
     except WebSocketDisconnect:
         pass
     except Exception:
@@ -732,16 +1463,24 @@ async def ws_stream(
         try:
             while not stop_ev.is_set():
                 raw = await websocket.receive_text()
-                msg = json.loads(raw)
+                try:
+                    msg = json.loads(raw)
+                except Exception:
+                    continue
+                if not isinstance(msg, dict):
+                    continue
                 t = msg.get("t")
                 if t == "stream_cfg":
-                    webrtc_stream.live_frame_hub.set_stream_params(
-                        display_index=msg.get("display_index"),
-                        max_width=msg.get("max_width"),
-                        quality=msg.get("quality"),
-                        fps=msg.get("fps"),
-                    )
-                    webrtc_stream.live_frame_hub.request_keyframe()
+                    try:
+                        webrtc_stream.live_frame_hub.set_stream_params(
+                            display_index=msg.get("display_index"),
+                            max_width=msg.get("max_width"),
+                            quality=msg.get("quality"),
+                            fps=msg.get("fps"),
+                        )
+                        webrtc_stream.live_frame_hub.request_keyframe()
+                    except (TypeError, ValueError):
+                        continue
                 elif t == "keyframe":
                     webrtc_stream.live_frame_hub.request_keyframe()
         except Exception:
@@ -787,9 +1526,15 @@ def redirect_nn(request: Request):
     return RedirectResponse(url=f"/nn/{q}", status_code=302)
 
 
-# Mount PWA static frontend if present
-PWA_DIR.mkdir(parents=True, exist_ok=True)
-app.mount("/nn", StaticFiles(directory=str(PWA_DIR), html=True), name="pwa")
+# Mount PWA static frontend if present (avoid mkdir failure on read-only install dirs)
+if PWA_DIR.is_dir():
+    app.mount("/nn", StaticFiles(directory=str(PWA_DIR), html=True), name="pwa")
+else:
+    try:
+        PWA_DIR.mkdir(parents=True, exist_ok=True)
+        app.mount("/nn", StaticFiles(directory=str(PWA_DIR), html=True), name="pwa")
+    except OSError:
+        pass
 
 
 _rpc_http_session = None
@@ -818,9 +1563,15 @@ def _json_rpc_resp(req_id: str, data: dict, status: int = 200) -> dict:
 async def _handle_relay_rpc(payload: dict) -> dict:
     """Handles tunneled HTTP/API calls sent from the self-hosted signaling relay with zero-hop hot paths."""
     req_id = payload.get("id")
-    method = payload.get("method", "GET").upper()
-    path = payload.get("path", "/api/health")
+    method = str(payload.get("method", "GET") or "GET").upper()
+    raw_path = payload.get("path", "/api/health")
+    path = _sanitize_relay_rpc_path(raw_path)
+    if path is None:
+        return _json_rpc_resp(req_id, {"ok": False, "error": "Invalid or disallowed RPC path"}, status=400)
+
     query = payload.get("query", {}) or {}
+    if not isinstance(query, dict):
+        query = {}
     body_b64 = payload.get("body_b64", "")
     body_bytes = base64.b64decode(body_b64) if body_b64 else b""
 
@@ -897,13 +1648,21 @@ async def _handle_relay_rpc(payload: dict) -> dict:
         headers["Content-Type"] = payload["content_type"]
 
     async with session.request(method, url, params=query, data=body_bytes, headers=headers, timeout=aiohttp.ClientTimeout(total=30)) as resp:
-        raw = await resp.read()
+        chunks = bytearray()
+        async for chunk in resp.content.iter_chunked(65536):
+            if len(chunks) + len(chunk) > MAX_RELAY_RPC_RESP_BYTES:
+                return _json_rpc_resp(
+                    req_id,
+                    {"ok": False, "error": "Response exceeds relay RPC size limit (20MB)"},
+                    status=413,
+                )
+            chunks.extend(chunk)
         return {
             "type": "rpc_resp",
             "id": req_id,
             "status": resp.status,
             "content_type": resp.headers.get("Content-Type", "application/json"),
-            "body_b64": base64.b64encode(raw).decode("ascii"),
+            "body_b64": base64.b64encode(bytes(chunks)).decode("ascii"),
         }
 
 
@@ -984,17 +1743,27 @@ async def relay_bridge_loop():
         hb_task = asyncio.create_task(heartbeat())
         try:
             async for msg in ws:
-                data = json.loads(msg)
+                try:
+                    data = json.loads(msg)
+                    if not isinstance(data, dict):
+                        continue
+                except Exception:
+                    continue
                 mtype = data.get("type")
                 if mtype == "rpc_req":
                     asyncio.create_task(_respond_rpc(ws, data))
                 elif mtype == "ctrl":
-                    inner = data.get("msg") or {}
+                    inner = data.get("msg")
+                    if not isinstance(inner, dict):
+                        continue
                     cid = data.get("cid")
-                    if inner.get("t") in ("clip_get", "clip_set", "shortcut"):
-                        resp = await asyncio.to_thread(webrtc_stream.rtc_manager.dispatch_control, inner)
-                    else:
-                        resp = webrtc_stream.rtc_manager.dispatch_control(inner)
+                    try:
+                        if inner.get("t") in ("clip_get", "clip_set", "shortcut"):
+                            resp = await asyncio.to_thread(webrtc_stream.rtc_manager.dispatch_control, inner)
+                        else:
+                            resp = webrtc_stream.rtc_manager.dispatch_control(inner)
+                    except Exception:
+                        resp = None
                     if resp is not None and cid is not None:
                         await ws.send(json.dumps({"type": "ctrl_resp", "cid": cid, "msg": resp}))
         finally:
@@ -1021,19 +1790,27 @@ async def relay_stream_loop():
                     continue
                 try:
                     data = json.loads(msg)
+                    if not isinstance(data, dict):
+                        continue
                 except Exception:
                     continue
                 mtype = data.get("type")
                 if mtype == "sub":
-                    cnt = int(data.get("count", 0))
+                    try:
+                        cnt = int(data.get("count", 0))
+                    except (TypeError, ValueError):
+                        continue
                     sub_state["count"] = cnt
                     if cnt > 0:
-                        webrtc_stream.live_frame_hub.set_stream_params(
-                            display_index=data.get("display_index"),
-                            max_width=data.get("max_width"),
-                            quality=data.get("quality"),
-                            fps=data.get("fps"),
-                        )
+                        try:
+                            webrtc_stream.live_frame_hub.set_stream_params(
+                                display_index=data.get("display_index"),
+                                max_width=data.get("max_width"),
+                                quality=data.get("quality"),
+                                fps=data.get("fps"),
+                            )
+                        except (TypeError, ValueError):
+                            pass
                         if data.get("keyframe"):
                             webrtc_stream.live_frame_hub.request_keyframe()
                         sub_event.set()
@@ -1083,13 +1860,14 @@ async def relay_stream_loop():
         t_recv = asyncio.create_task(recv_loop())
         t_send = asyncio.create_task(send_loop())
         try:
-            done, pending = await asyncio.wait({t_recv, t_send}, return_when=asyncio.FIRST_EXCEPTION)
+            done, pending = await asyncio.wait({t_recv, t_send}, return_when=asyncio.FIRST_COMPLETED)
             for p in pending:
                 p.cancel()
             for d in done:
-                exc = d.exception()
-                if exc:
-                    raise exc
+                if not d.cancelled():
+                    exc = d.exception()
+                    if exc:
+                        raise exc
         finally:
             t_recv.cancel()
             t_send.cancel()

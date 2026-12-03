@@ -6,6 +6,7 @@ import ipaddress
 import json
 import re
 import struct
+import sys
 import threading
 import time
 from typing import Optional
@@ -24,12 +25,8 @@ from aiortc import (
 )
 from aiortc.rtcrtpsender import RTCRtpSender
 
-import win_display
-import win_input
-try:
-    import dxgi_capture
-except Exception:
-    dxgi_capture = None
+import linux_capture
+import platform_backend
 
 CURSOR_NAMES = [
     "arrow", "ibeam", "wait", "cross", "up_arrow",
@@ -108,9 +105,14 @@ def _make_placeholder_image(
         outline=(58, 123, 252),
         width=2,
     )
+    font_path = linux_capture.find_ui_font_path()
     try:
-        font_title = ImageFont.truetype(r"C:\Windows\Fonts\msyh.ttc", max(20, w // 36))
-        font_msg = ImageFont.truetype(r"C:\Windows\Fonts\msyh.ttc", max(14, w // 56))
+        if font_path:
+            font_title = ImageFont.truetype(font_path, max(20, w // 36))
+            font_msg = ImageFont.truetype(font_path, max(14, w // 56))
+        else:
+            font_title = ImageFont.load_default()
+            font_msg = ImageFont.load_default()
     except Exception:
         font_title = ImageFont.load_default()
         font_msg = ImageFont.load_default()
@@ -133,7 +135,7 @@ def _display_order_map() -> dict[tuple[int, int, int, int], int]:
         if now - _MONITOR_ORDER_TS < _MONITOR_ORDER_TTL:
             return dict(_MONITOR_ORDER_CACHE)
     try:
-        displays = win_display.list_displays()
+        displays = platform_backend.get_display_backend().list_displays()
     except Exception:
         displays = []
     mapping = {
@@ -294,6 +296,8 @@ _CURSOR_U32 = None
 
 def get_cursor_shape() -> str:
     global _CURSOR_U32
+    if sys.platform != "win32":
+        return platform_backend.get_cursor_shape()
     try:
         import ctypes
         from ctypes import wintypes
@@ -307,7 +311,12 @@ def get_cursor_shape() -> str:
             ]
 
         if _CURSOR_U32 is None:
-            _CURSOR_U32 = ctypes.WinDLL("user32", use_last_error=False)
+            u32 = ctypes.WinDLL("user32", use_last_error=False)
+            u32.LoadCursorW.argtypes = [wintypes.HINSTANCE, ctypes.c_void_p]
+            u32.LoadCursorW.restype = wintypes.HANDLE
+            u32.GetCursorInfo.argtypes = [ctypes.POINTER(CURSORINFO)]
+            u32.GetCursorInfo.restype = wintypes.BOOL
+            _CURSOR_U32 = u32
         u32 = _CURSOR_U32
         if not _CURSOR_HANDLE_MAP:
             mapping = {
@@ -327,7 +336,7 @@ def get_cursor_shape() -> str:
                 32651: "help",
             }
             for cid, name in mapping.items():
-                hc = u32.LoadCursorW(None, cid)
+                hc = u32.LoadCursorW(None, ctypes.c_void_p(cid))
                 if hc:
                     _CURSOR_HANDLE_MAP[int(hc)] = name
 
@@ -360,7 +369,10 @@ def _grab_or_wake_raw(
     oh = int(mon["height"])
 
     arr_bgra = None
-    if fast_gdi is not None and not win_display.privacy_overlay.status().get("enabled"):
+    disp_backend = platform_backend.get_display_backend()
+    inp_backend = platform_backend.get_input_backend()
+    privacy_enabled = bool(disp_backend.privacy_overlay.status().get("enabled"))
+    if fast_gdi is not None and not privacy_enabled:
         try:
             g_arr = fast_gdi.grab(mon["left"], mon["top"], ow, oh)
             if g_arr is not None and not _is_black_bgra(g_arr):
@@ -375,7 +387,7 @@ def _grab_or_wake_raw(
         now = time.monotonic()
         if (now - last_wake_ref[0]) >= cooldown_sec:
             last_wake_ref[0] = now
-            win_input.wake_display()
+            inp_backend.wake_display()
             time.sleep(0.25)
             try:
                 shot = sct.grab(mon)
@@ -388,11 +400,11 @@ def _grab_or_wake_raw(
     ow, oh = shot.size
     arr_bgra = np.frombuffer(shot.bgra, dtype=np.uint8).reshape(oh, ow, 4)
 
-    if _is_black_bgra(arr_bgra) and not win_display.privacy_overlay.status().get("enabled"):
+    if _is_black_bgra(arr_bgra) and not privacy_enabled:
         now = time.monotonic()
         if (now - last_wake_ref[0]) >= cooldown_sec:
             last_wake_ref[0] = now
-            win_input.wake_display()
+            inp_backend.wake_display()
             time.sleep(0.35)
             try:
                 shot2 = sct.grab(mon)
@@ -401,7 +413,7 @@ def _grab_or_wake_raw(
             except Exception:
                 return None, 1280, 720, "arrow"
 
-    if _is_black_bgra(arr_bgra) and not win_display.privacy_overlay.status().get("enabled"):
+    if _is_black_bgra(arr_bgra) and not privacy_enabled:
         return None, 1280, 720, "arrow"
 
     return arr_bgra, ow, oh, get_cursor_shape()
@@ -562,14 +574,18 @@ class _FastGdiGrabber:
 
 
 class _HighResSleeper:
-    """Win10/11 CREATE_WAITABLE_TIMER_HIGH_RESOLUTION kernel timer (~0.5ms precision, immune to Task Scheduler coalescing)."""
+    """High-resolution frame pacer (Win10/11 kernel waitable timer on Windows; time.sleep elsewhere)."""
 
     def __init__(self):
+        self._ctypes = None
+        self._k32 = None
+        self._handle = None
+        if sys.platform != "win32":
+            return
         import ctypes
         from ctypes import wintypes
 
         self._ctypes = ctypes
-        self._handle = None
         try:
             k32 = ctypes.WinDLL("kernel32", use_last_error=False)
             self._k32 = k32
@@ -694,9 +710,9 @@ def _encode_keyframe_jpeg(rgb_arr: np.ndarray, quality: int, fw: int) -> bytes:
 
 
 class _FastH264Encoder:
-    """Zero-latency hardware H.264 encoder (h264_nvenc preferred, libx264 fallback) emitting Annex-B frames."""
+    """Zero-latency hardware H.264 encoder (NVENC / VAAPI on Linux, NVENC on Windows, libx264 fallback)."""
 
-    def __init__(self):
+    def __init__(self, platform_override: Optional[str] = None):
         self._ctx = None
         self._cfg = (0, 0, 0, 0, False)
         self._pix_fmt = "nv12"
@@ -704,6 +720,7 @@ class _FastH264Encoder:
         self._codec_name = "none"
         self._pts = 0
         self._bitrate_kbps = 0
+        self._platform_override = platform_override
 
     @property
     def codec_name(self) -> str:
@@ -740,72 +757,127 @@ class _FastH264Encoder:
         gop = max(180, fps_i * 5)
         # 约 1.5 帧的 VBV：单帧大小受控（低延迟），给 IDR/滚动留少量余量
         vbv_buf = max(400_000, int(bps * 1.5 / fps_i))
-        # 1. Preferred: NVIDIA NVENC strict CBR + VBV cap + refs=1 + zero-B-frame
-        for try_fmt in (("bgr0", "nv12") if direct_bgr0 else ("nv12",)):
-            try:
-                ctx = av.CodecContext.create("h264_nvenc", "w")
+        plan = linux_capture.get_h264_encoder_plan(self._platform_override, direct_bgr0=direct_bgr0)
+
+        for cand in plan:
+            codec = cand["codec"]
+            pix_fmts = cand["pix_fmts"]
+            if codec == "h264_nvenc":
+                for try_fmt in pix_fmts:
+                    try:
+                        ctx = av.CodecContext.create("h264_nvenc", "w")
+                        ctx.width = fw
+                        ctx.height = fh
+                        ctx.pix_fmt = try_fmt
+                        ctx.time_base = fractions.Fraction(1, fps_i)
+                        ctx.framerate = fractions.Fraction(fps_i, 1)
+                        ctx.bit_rate = bps
+                        ctx.qmin = 12
+                        ctx.qmax = 44
+                        ctx.gop_size = gop
+                        ctx.max_b_frames = 0
+                        ctx.options = {
+                            "preset": "p3",
+                            "tune": "ull",
+                            "spatial-aq": "1",
+                            "aq-strength": "8",
+                            "zerolatency": "1",
+                            "rc": "cbr",
+                            "cbr": "1",
+                            "maxrate": str(bps),
+                            "bufsize": str(vbv_buf),
+                            "delay": "0",
+                            "forced-idr": "1",
+                            "repeat-headers": "1",
+                            "bf": "0",
+                            "refs": "1",
+                            "i_qfactor": "1.3",
+                            "profile": "high",
+                        }
+                        ctx.open()
+                        self._ctx = ctx
+                        self._pix_fmt = try_fmt
+                        self._bgr0_vf = av.VideoFrame(fw, fh, "bgr0") if try_fmt == "bgr0" else None
+                        self._codec_name = f"h264_nvenc({try_fmt})"
+                        self._bitrate_kbps = bps // 1000
+                        self._pts = 0
+                        return
+                    except Exception:
+                        pass
+            elif codec == "h264_vaapi":
+                for try_fmt in pix_fmts:
+                    try:
+                        ctx = av.CodecContext.create("h264_vaapi", "w")
+                        ctx.width = fw
+                        ctx.height = fh
+                        ctx.pix_fmt = try_fmt
+                        ctx.time_base = fractions.Fraction(1, fps_i)
+                        ctx.framerate = fractions.Fraction(fps_i, 1)
+                        ctx.bit_rate = bps
+                        ctx.gop_size = gop
+                        ctx.max_b_frames = 0
+                        ctx.options = {
+                            "rc_mode": "CBR",
+                            "bf": "0",
+                            "async_depth": "1",
+                        }
+                        ctx.open()
+                        self._ctx = ctx
+                        self._pix_fmt = try_fmt
+                        self._bgr0_vf = None
+                        self._codec_name = f"h264_vaapi({try_fmt})"
+                        self._bitrate_kbps = bps // 1000
+                        self._pts = 0
+                        return
+                    except Exception:
+                        pass
+            elif codec == "h264_videotoolbox":
+                for try_fmt in pix_fmts:
+                    try:
+                        ctx = av.CodecContext.create("h264_videotoolbox", "w")
+                        ctx.width = fw
+                        ctx.height = fh
+                        ctx.pix_fmt = try_fmt
+                        ctx.time_base = fractions.Fraction(1, fps_i)
+                        ctx.framerate = fractions.Fraction(fps_i, 1)
+                        ctx.bit_rate = bps
+                        ctx.gop_size = gop
+                        ctx.max_b_frames = 0
+                        ctx.options = {"realtime": "1"}
+                        ctx.open()
+                        self._ctx = ctx
+                        self._pix_fmt = try_fmt
+                        self._bgr0_vf = None
+                        self._codec_name = f"h264_videotoolbox({try_fmt})"
+                        self._bitrate_kbps = bps // 1000
+                        self._pts = 0
+                        return
+                    except Exception:
+                        pass
+            elif codec == "libx264":
+                ctx = av.CodecContext.create("libx264", "w")
                 ctx.width = fw
                 ctx.height = fh
-                ctx.pix_fmt = try_fmt
+                ctx.pix_fmt = "yuv420p"
                 ctx.time_base = fractions.Fraction(1, fps_i)
                 ctx.framerate = fractions.Fraction(fps_i, 1)
                 ctx.bit_rate = bps
-                ctx.qmin = 12
-                ctx.qmax = 44
                 ctx.gop_size = gop
                 ctx.max_b_frames = 0
+                ctx.thread_count = 4
                 ctx.options = {
-                    "preset": "p3",
-                    "tune": "ull",
-                    "spatial-aq": "1",
-                    "aq-strength": "8",
-                    "zerolatency": "1",
-                    "rc": "cbr",
-                    "cbr": "1",
-                    "maxrate": str(bps),
-                    "bufsize": str(vbv_buf),
-                    "delay": "0",
-                    "forced-idr": "1",
-                    "repeat-headers": "1",
-                    "bf": "0",
-                    "refs": "1",
-                    "i_qfactor": "1.3",
-                    "profile": "high",
+                    "preset": "ultrafast",
+                    "tune": "zerolatency",
+                    "x264-params": f"repeat-headers=1:scenecut=0:bframes=0:ref=1:sliced-threads=1:vbv-maxrate={bps//1000}:vbv-bufsize={max(300, bps//5000)}",
                 }
                 ctx.open()
                 self._ctx = ctx
-                self._pix_fmt = try_fmt
-                self._bgr0_vf = av.VideoFrame(fw, fh, "bgr0") if try_fmt == "bgr0" else None
-                self._codec_name = f"h264_nvenc({try_fmt})"
+                self._pix_fmt = "yuv420p"
+                self._bgr0_vf = None
+                self._codec_name = "libx264"
                 self._bitrate_kbps = bps // 1000
                 self._pts = 0
                 return
-            except Exception:
-                pass
-
-        # 2. Fallback: libx264 ultrafast zerolatency with strict VBV cap
-        ctx = av.CodecContext.create("libx264", "w")
-        ctx.width = fw
-        ctx.height = fh
-        ctx.pix_fmt = "yuv420p"
-        ctx.time_base = fractions.Fraction(1, fps_i)
-        ctx.framerate = fractions.Fraction(fps_i, 1)
-        ctx.bit_rate = bps
-        ctx.gop_size = gop
-        ctx.max_b_frames = 0
-        ctx.thread_count = 4
-        ctx.options = {
-            "preset": "ultrafast",
-            "tune": "zerolatency",
-            "x264-params": f"repeat-headers=1:scenecut=0:bframes=0:ref=1:sliced-threads=1:vbv-maxrate={bps//1000}:vbv-bufsize={max(300, bps//5000)}",
-        }
-        ctx.open()
-        self._ctx = ctx
-        self._pix_fmt = "yuv420p"
-        self._bgr0_vf = None
-        self._codec_name = "libx264"
-        self._bitrate_kbps = bps // 1000
-        self._pts = 0
 
     def encode_bgra(
         self, arr_bgra: np.ndarray, fw: int, fh: int, quality: int, fps: int, force_idr: bool, cap_bps: int = 0
@@ -926,6 +998,7 @@ class LiveFrameHub:
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
         self._running = False
+        self._stop_requested = False
         self._last_access = 0.0
         self._last_nnf2_access = 0.0
         self._last_h264_access = 0.0
@@ -1043,11 +1116,18 @@ class LiveFrameHub:
 
     def _start_if_needed(self):
         if not self._running:
+            self._stop_requested = False
             self._running = True
             self._force_keyframe = True
             self._force_h264_kf = True
             t = threading.Thread(target=self._capture_loop, daemon=True, name="LiveFrameHub")
             t.start()
+
+    def stop(self) -> None:
+        with self._lock:
+            self._stop_requested = True
+            self._running = False
+            self._cond.notify_all()
 
     def request_keyframe(self):
         with self._lock:
@@ -1114,8 +1194,8 @@ class LiveFrameHub:
 
     def _capture_loop(self):
         # 守护外壳：单帧异常（分辨率/缩放切换时的尺寸不一致等）不能让采集线程永久死掉，
-        # 否则客户端会一直"待机 0 帧"黑屏
-        while True:
+        # 否则客户端会一直"待机 0 帧"黑屏；收到 stop() 时立刻退出避免孤儿循环。
+        while not self._stop_requested:
             try:
                 self._capture_loop_inner()
                 return
@@ -1123,6 +1203,9 @@ class LiveFrameHub:
                 import traceback
                 traceback.print_exc()
                 with self._lock:
+                    if self._stop_requested:
+                        self._running = False
+                        return
                     self._prev_raw_sig = None
                     self._prev_raw_wh = (0, 0)
                     self._prev_out_wh = (0, 0)
@@ -1131,33 +1214,63 @@ class LiveFrameHub:
 
     def _capture_loop_inner(self):
         self._last_wake_ref[0] = time.monotonic()
-        win_input.wake_display()
+        platform_backend.get_input_backend().wake_display()
         self._last_keepawake = time.monotonic()
         next_tick = time.perf_counter()
-        dxgi_dupl = dxgi_capture.DxgiDuplicator() if dxgi_capture is not None else None
-        fast_gdi = _FastGdiGrabber()
-        mjpeg_enc = _FastMjpegEncoder()
-        h264_enc = _FastH264Encoder()
-        sleeper = _HighResSleeper()
+        if sys.platform.startswith("linux"):
+            linux_capture.log_session_hint_once()
+
+        dxgi_dupl = None
+        fast_gdi = None
+        mjpeg_enc = None
+        h264_enc = None
+        sleeper = None
         motion_buf: Optional[np.ndarray] = None
         winmm = None
-        try:
-            import ctypes
-            winmm = ctypes.WinDLL("winmm")
-            winmm.timeBeginPeriod(1)
-            k32 = ctypes.WinDLL("kernel32", use_last_error=False)
-            k32.SetPriorityClass(k32.GetCurrentProcess(), 0x00000080)
-            k32.SetThreadPriority(k32.GetCurrentThread(), 2)  # THREAD_PRIORITY_HIGHEST
-        except Exception:
-            winmm = None
 
         try:
-            with mss.mss() as sct:
+            dxgi_mod = platform_backend.dxgi_capture
+            if sys.platform == "win32" and dxgi_mod is not None:
+                try:
+                    dxgi_dupl = dxgi_mod.DxgiDuplicator()
+                except Exception:
+                    dxgi_dupl = None
+            if sys.platform == "win32":
+                try:
+                    fast_gdi = _FastGdiGrabber()
+                except Exception:
+                    fast_gdi = None
+            mjpeg_enc = _FastMjpegEncoder()
+            h264_enc = _FastH264Encoder()
+            sleeper = _HighResSleeper()
+
+            if sys.platform == "win32":
+                try:
+                    import ctypes
+                    winmm = ctypes.WinDLL("winmm")
+                    winmm.timeBeginPeriod(1)
+                    k32 = ctypes.WinDLL("kernel32", use_last_error=False)
+                    k32.SetPriorityClass(k32.GetCurrentProcess(), 0x00000080)
+                    k32.SetThreadPriority(k32.GetCurrentThread(), 2)  # THREAD_PRIORITY_HIGHEST
+                except Exception:
+                    winmm = None
+
+            sct_cm = None
+            sct = None
+            try:
+                sct_cm = mss.mss()
+                sct = sct_cm.__enter__()
+            except Exception as e:
+                self._dxgi_err = f"mss_init:{e}"
+                sct_cm = None
+                sct = None
+
+            try:
                 while True:
                     t0 = time.perf_counter()
                     now_mono = time.monotonic()
                     with self._lock:
-                        if now_mono - self._last_access > 8.0:
+                        if self._stop_requested or (now_mono - self._last_access > 8.0):
                             self._running = False
                             self._prev_raw_sig = None
                             self._prev_raw_wh = (0, 0)
@@ -1210,15 +1323,12 @@ class LiveFrameHub:
 
                     if now_mono - self._last_keepawake >= 15.0:
                         self._last_keepawake = now_mono
-                        try:
-                            win_input.kernel32.SetThreadExecutionState(0x00000003)
-                        except Exception:
-                            pass
+                        platform_backend.keep_awake()
 
                     arr_bgra = None
                     dxgi_unchanged = False
-                    cap_src = "gdi"
-                    privacy_on = win_display.privacy_overlay.status().get("enabled")
+                    cap_src = "gdi" if sys.platform == "win32" else "x11_mss"
+                    privacy_on = bool(platform_backend.get_display_backend().privacy_overlay.status().get("enabled"))
                     # lock WAN H.264 on GPU 2x Mipmap downsample (1280x720)
                     # so MediaCodec NEVER reconfigures mid-stream while BWE adapts bitrate smoothly (1.6M..5.2M)!
                     want_gpu_half = bool(need_h264 and half_mode)
@@ -1239,11 +1349,15 @@ class LiveFrameHub:
                             arr_bgra = None
 
                     if arr_bgra is None:
-                        try:
-                            arr_bgra, ow, oh, cur = _grab_or_wake_raw(
-                                sct, disp_idx, self._last_wake_ref, cooldown_sec=3.0, fast_gdi=fast_gdi
-                            )
-                        except Exception:
+                        if sct is not None:
+                            try:
+                                arr_bgra, ow, oh, cur = _grab_or_wake_raw(
+                                    sct, disp_idx, self._last_wake_ref, cooldown_sec=3.0, fast_gdi=fast_gdi
+                                )
+                            except Exception:
+                                cur = "arrow"
+                                ow, oh = 1280, 720
+                        else:
                             cur = "arrow"
                             ow, oh = 1280, 720
 
@@ -1255,7 +1369,7 @@ class LiveFrameHub:
                             or (not dxgi_unchanged)
                         )
                         dxgi_unchanged = False
-                        if cap_src == "dxgi" or not arr_bgra.flags.writeable:
+                        if cap_src in ("dxgi", "dxgi_half") or not arr_bgra.flags.writeable:
                             if motion_buf is None or motion_buf.shape != arr_bgra.shape:
                                 motion_buf = np.empty_like(arr_bgra)
                             if need_copy_base:
@@ -1539,15 +1653,33 @@ class LiveFrameHub:
                     sleep_s = next_tick - now_pc
                     if sleep_s > 0.0005:
                         sleeper.sleep(sleep_s)
+            finally:
+                if sct_cm is not None:
+                    try:
+                        sct_cm.__exit__(None, None, None)
+                    except Exception:
+                        pass
         finally:
-            sleeper.close()
-            h264_enc.close()
+            if sleeper is not None:
+                try:
+                    sleeper.close()
+                except Exception:
+                    pass
+            if h264_enc is not None:
+                try:
+                    h264_enc.close()
+                except Exception:
+                    pass
             if dxgi_dupl is not None:
                 try:
                     dxgi_dupl.close()
                 except Exception:
                     pass
-            fast_gdi.close()
+            if fast_gdi is not None:
+                try:
+                    fast_gdi.close()
+                except Exception:
+                    pass
             if winmm is not None:
                 try:
                     winmm.timeEndPeriod(1)
@@ -1675,9 +1807,48 @@ def capture_preview_jpeg(display_index: int = 0, max_width: int = 640, quality: 
     return buf.getvalue()
 
 
+def _safe_int(val, default: int = 0) -> int:
+    try:
+        if val is None or isinstance(val, bool):
+            return default
+        return int(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_opt_int(val) -> Optional[int]:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _safe_float(val, default: float = 0.0) -> float:
+    try:
+        if val is None or isinstance(val, bool):
+            return default
+        return float(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_opt_float(val) -> Optional[float]:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return None
+
+
 class WebRTCSessionManager:
+    MAX_SESSIONS = 16
+
     def __init__(self):
         self.sessions: dict[str, tuple[RTCPeerConnection, DesktopVideoTrack, DesktopCaptureState]] = {}
+        self._displays_lock = threading.Lock()
         self._displays_cache: list[dict] = []
         self._displays_cache_ts: float = 0.0
 
@@ -1707,131 +1878,165 @@ class WebRTCSessionManager:
         if display_index is None:
             display_index = live_frame_hub.get_stream_params().get("display_index", 0)
         now = time.monotonic()
-        if not self._displays_cache or (now - self._displays_cache_ts) > 2.0:
+        with self._displays_lock:
+            need_refresh = (not self._displays_cache) or ((now - self._displays_cache_ts) > 2.0)
+            cache = list(self._displays_cache)
+        if need_refresh:
             try:
-                self._displays_cache = win_display.list_displays()
-                self._displays_cache_ts = now
+                fresh = platform_backend.get_display_backend().list_displays()
+                with self._displays_lock:
+                    self._displays_cache = fresh
+                    self._displays_cache_ts = now
+                    cache = list(fresh)
             except Exception:
                 pass
-        idx = int(display_index)
-        if 0 <= idx < len(self._displays_cache):
-            d = self._displays_cache[idx]
+        idx = _safe_int(display_index, 0)
+        if 0 <= idx < len(cache):
+            d = cache[idx]
             return (d["x"], d["y"], d["width"], d["height"])
-        if self._displays_cache:
-            d = self._displays_cache[0]
+        if cache:
+            d = cache[0]
             return (d["x"], d["y"], d["width"], d["height"])
         return None
 
     async def handle_offer(self, session_id: str, sdp: str, sdp_type: str, params: dict) -> dict:
         await self.close_session(session_id)
+        while len(self.sessions) >= self.MAX_SESSIONS:
+            oldest_id = next(iter(self.sessions))
+            await self.close_session(oldest_id)
 
         state = DesktopCaptureState()
-        state.display_index = int(params.get("display_index", 0))
-        state.fps = int(params.get("fps", 60))
-        state.max_width = int(params.get("max_width", 1920))
+        state.display_index = _safe_int(params.get("display_index"), 0)
+        state.fps = max(10, min(120, _safe_int(params.get("fps"), 60)))
+        state.max_width = max(320, min(2560, _safe_int(params.get("max_width"), 1920)))
 
         pc = RTCPeerConnection(configuration=self._ice_config())
-        track = DesktopVideoTrack(state)
-        pc.addTrack(track)
-
+        track: Optional[DesktopVideoTrack] = None
         try:
-            caps = RTCRtpSender.getCapabilities("video")
-            h264_codecs = [c for c in caps.codecs if c.mimeType.lower() == "video/h264"]
-            other_codecs = [c for c in caps.codecs if c.mimeType.lower() != "video/h264"]
-            for transceiver in pc.getTransceivers():
-                if transceiver.kind == "video" and h264_codecs:
-                    transceiver.setCodecPreferences(h264_codecs + other_codecs)
-        except Exception:
-            pass
+            track = DesktopVideoTrack(state)
+            pc.addTrack(track)
 
-        @pc.on("datachannel")
-        def on_datachannel(channel):
-            @channel.on("message")
-            def on_message(message):
+            try:
+                caps = RTCRtpSender.getCapabilities("video")
+                h264_codecs = [c for c in caps.codecs if c.mimeType.lower() == "video/h264"]
+                other_codecs = [c for c in caps.codecs if c.mimeType.lower() != "video/h264"]
+                for transceiver in pc.getTransceivers():
+                    if transceiver.kind == "video" and h264_codecs:
+                        transceiver.setCodecPreferences(h264_codecs + other_codecs)
+            except Exception:
+                pass
+
+            @pc.on("datachannel")
+            def on_datachannel(channel):
+                @channel.on("message")
+                def on_message(message):
+                    try:
+                        msg = json.loads(message)
+                        resp = self.dispatch_control(msg, state)
+                        if resp is not None and channel.readyState == "open":
+                            channel.send(json.dumps(resp))
+                    except Exception:
+                        pass
+
+            @pc.on("connectionstatechange")
+            async def on_state():
+                if pc.connectionState in ("failed", "closed", "disconnected"):
+                    await self.close_session(session_id)
+
+            await pc.setRemoteDescription(RTCSessionDescription(sdp=sdp, type=sdp_type))
+            answer = await pc.createAnswer()
+            await pc.setLocalDescription(answer)
+
+            t_wait = time.perf_counter()
+            while pc.iceGatheringState != "complete" and (time.perf_counter() - t_wait) < 1.8:
+                await asyncio.sleep(0.05)
+
+            self.sessions[session_id] = (pc, track, state)
+            filtered_sdp = _filter_sdp_candidates(pc.localDescription.sdp)
+            return {
+                "session_id": session_id,
+                "sdp": filtered_sdp,
+                "type": pc.localDescription.type,
+            }
+        except Exception:
+            if track is not None:
                 try:
-                    msg = json.loads(message)
-                    resp = self.dispatch_control(msg, state)
-                    if resp is not None and channel.readyState == "open":
-                        channel.send(json.dumps(resp))
+                    track.stop()
                 except Exception:
                     pass
-
-        @pc.on("connectionstatechange")
-        async def on_state():
-            if pc.connectionState in ("failed", "closed", "disconnected"):
-                await self.close_session(session_id)
-
-        await pc.setRemoteDescription(RTCSessionDescription(sdp=sdp, type=sdp_type))
-        answer = await pc.createAnswer()
-        await pc.setLocalDescription(answer)
-
-        t_wait = time.perf_counter()
-        while pc.iceGatheringState != "complete" and (time.perf_counter() - t_wait) < 1.8:
-            await asyncio.sleep(0.05)
-
-        self.sessions[session_id] = (pc, track, state)
-        filtered_sdp = _filter_sdp_candidates(pc.localDescription.sdp)
-        return {
-            "session_id": session_id,
-            "sdp": filtered_sdp,
-            "type": pc.localDescription.type,
-        }
+            try:
+                await pc.close()
+            except Exception:
+                pass
+            raise
 
     def dispatch_control(self, msg: dict, state: Optional[DesktopCaptureState] = None) -> Optional[dict]:
+        if not isinstance(msg, dict):
+            return None
+        inp = platform_backend.get_input_backend()
+        ime_w = platform_backend.get_ime_watcher()
+
         t = msg.get("t")
         if t in ("mouse_rel", "mouse_abs", "mouse_btn", "wheel", "key", "text", "shortcut"):
             live_frame_hub.notify_user_input()
         if state is not None:
             rect = state.current_rect
         else:
-            rect = self._get_display_rect(msg.get("display_index"))
+            rect = self._get_display_rect(_safe_opt_int(msg.get("display_index")))
 
         if t == "mouse_rel":
-            win_input.send_mouse("move_rel", dx=float(msg.get("dx", 0)), dy=float(msg.get("dy", 0)))
+            inp.send_mouse("move_rel", dx=_safe_float(msg.get("dx"), 0.0), dy=_safe_float(msg.get("dy"), 0.0))
         elif t == "mouse_abs":
-            ev_name = str(msg.get("ev", "move_abs"))
-            win_input.send_mouse(
+            ev_name = str(msg.get("ev") or "move_abs")
+            nx = _safe_opt_float(msg.get("nx"))
+            ny = _safe_opt_float(msg.get("ny"))
+            btn = str(msg.get("btn") or "left")
+            inp.send_mouse(
                 ev_name,
-                nx=msg.get("nx"),
-                ny=msg.get("ny"),
-                button=msg.get("btn", "left"),
+                nx=nx,
+                ny=ny,
+                button=btn,
                 display_rect=rect,
             )
-            if ev_name in ("click_abs", "dblclick_abs", "up_abs") and str(msg.get("btn", "left")).lower() == "left":
+            if ev_name in ("click_abs", "dblclick_abs", "up_abs") and btn.lower() == "left":
                 try:
-                    import win_ime_watch
-                    win_ime_watch.ime_watcher.notify_click(msg.get("nx"), msg.get("ny"), get_cursor_shape())
+                    ime_w.notify_click(nx, ny, get_cursor_shape())
                 except Exception:
                     pass
         elif t == "mouse_btn":
-            ev_name = str(msg.get("ev", "click"))
-            win_input.send_mouse(ev_name, button=msg.get("btn", "left"))
-            if ev_name in ("click", "up", "mouse_up", "dblclick") and str(msg.get("btn", "left")).lower() == "left":
+            ev_name = str(msg.get("ev") or "click")
+            btn = str(msg.get("btn") or "left")
+            inp.send_mouse(ev_name, button=btn)
+            if ev_name in ("click", "up", "mouse_up", "dblclick") and btn.lower() == "left":
                 try:
-                    import win_ime_watch
-                    win_ime_watch.ime_watcher.notify_click(None, None, get_cursor_shape())
+                    ime_w.notify_click(None, None, get_cursor_shape())
                 except Exception:
                     pass
         elif t == "wheel":
-            win_input.send_mouse("wheel", wheel=int(msg.get("dy", 0)), hwheel=int(msg.get("dx", 0)))
+            inp.send_mouse("wheel", wheel=_safe_int(msg.get("dy"), 0), hwheel=_safe_int(msg.get("dx"), 0))
         elif t == "key":
-            vk = win_input.resolve_vk(msg.get("k"))
+            vk = inp.resolve_vk(msg.get("k"))
             if vk:
-                win_input.send_key_event(vk, action=msg.get("ev", "tap"), modifiers=msg.get("mods"))
+                mods = msg.get("mods")
+                if mods is not None and not isinstance(mods, list):
+                    mods = None
+                inp.send_key_event(vk, action=str(msg.get("ev") or "tap"), modifiers=mods)
         elif t == "text":
-            win_input.send_unicode_text(str(msg.get("s", "")))
+            inp.send_unicode_text(str(msg.get("s") or ""))
         elif t == "shortcut":
-            win_input.run_system_action(str(msg.get("a", "")))
+            inp.run_system_action(str(msg.get("a") or ""))
         elif t == "clip_set":
-            win_input.set_clipboard_text(str(msg.get("s", "")))
+            inp.set_clipboard_text(str(msg.get("s") or ""))
         elif t == "clip_get":
-            return {"t": "clip", "s": win_input.get_clipboard_text()}
+            return {"t": "clip", "s": inp.get_clipboard_text()}
         elif t == "stream_cfg":
-            disp_i = int(msg["display_index"]) if "display_index" in msg else None
-            fps_v = int(msg["fps"]) if "fps" in msg else None
-            mw_v = int(msg["max_width"]) if "max_width" in msg else None
-            q_v = int(msg["quality"]) if "quality" in msg else None
-            br_v = int(msg["bitrate_kbps"]) if msg.get("bitrate_kbps") else None
+            disp_i = _safe_opt_int(msg.get("display_index"))
+            fps_v = _safe_opt_int(msg.get("fps"))
+            mw_v = _safe_opt_int(msg.get("max_width"))
+            q_v = _safe_opt_int(msg.get("quality"))
+            br_v = _safe_opt_int(msg.get("bitrate_kbps"))
+            if br_v is not None and br_v <= 0:
+                br_v = None
             live_frame_hub.set_stream_params(
                 display_index=disp_i,
                 max_width=mw_v,
@@ -1842,13 +2047,14 @@ class WebRTCSessionManager:
             live_frame_hub.request_keyframe()
             if state is not None:
                 if disp_i is not None:
-                    state.display_index = disp_i
+                    state.display_index = max(0, disp_i)
                 if fps_v is not None:
-                    state.fps = fps_v
+                    state.fps = max(10, min(120, fps_v))
                 if mw_v is not None:
-                    state.max_width = mw_v
-                if "bitrate_bps" in msg:
-                    state.bitrate_bps = int(msg["bitrate_bps"])
+                    state.max_width = max(320, min(2560, mw_v))
+                br_bps = _safe_opt_int(msg.get("bitrate_bps"))
+                if br_bps is not None:
+                    state.bitrate_bps = max(0, br_bps)
             return {
                 "t": "cfg_ack",
                 **live_frame_hub.get_stream_params(),
@@ -1860,8 +2066,7 @@ class WebRTCSessionManager:
         elif t == "ping":
             ime_st = None
             try:
-                import win_ime_watch
-                ime_st = win_ime_watch.ime_watcher.get_state()
+                ime_st = ime_w.get_state()
             except Exception:
                 ime_st = None
             if state is not None:
@@ -1897,6 +2102,10 @@ class WebRTCSessionManager:
             await pc.close()
         except Exception:
             pass
+
+    async def close_all(self) -> None:
+        for sid in list(self.sessions.keys()):
+            await self.close_session(sid)
 
 
 rtc_manager = WebRTCSessionManager()

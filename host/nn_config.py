@@ -43,6 +43,9 @@ DEFAULTS: dict[str, Any] = {
     # NNP2 控制通道。require_secure_ctrl 默认关闭以兼容旧版安卓/开鸿客户端；
     # 开启后拒绝所有明文 CTRL，包括不带 0x04 HELLO 标志的新会话。
     "nnp2": {"require_secure_ctrl": False},
+    # 文件快传默认保存目录与额外允许浏览目录（留空则由 file_manager 按平台自动决定）
+    "upload_dir": "",
+    "file_roots": [],
 }
 
 def _parse_bool(val: str) -> bool:
@@ -54,6 +57,7 @@ _ENV_MAP = {
     "NN_HTTPS_PORT": ("https_port", int),
     "NN_DATA_DIR": ("data_dir", str),
     "NN_WEB_DIR": ("web_dir", str),
+    "NN_UPLOAD_DIR": ("upload_dir", str),
     "NN_RELAY_HOST": ("relay.host", str),
     "NN_RELAY_PORT": ("relay.port", int),
     "NN_RELAY_INSECURE_TLS": ("relay.insecure_tls", _parse_bool),
@@ -62,6 +66,20 @@ _ENV_MAP = {
     "NN_STUN_PORT": ("stun.port", int),
     "NN_NNP2_REQUIRE_SECURE_CTRL": ("nnp2.require_secure_ctrl", _parse_bool),
 }
+
+
+def read_app_version(default: str = "1.1.0") -> str:
+    """Read application version from repo-root VERSION file, falling back to default."""
+    ver_file = REPO_DIR / "VERSION"
+    try:
+        if ver_file.exists():
+            for line in ver_file.read_text(encoding="utf-8").splitlines():
+                v = line.strip()
+                if v:
+                    return v
+    except Exception:
+        pass
+    return default
 
 
 def _merge(dst: dict, src: dict) -> dict:
@@ -103,13 +121,39 @@ CERTS_DIR.mkdir(parents=True, exist_ok=True)
 TOKEN_FILE = CERTS_DIR / "agent_token.txt"
 
 
+def _write_secret_bytes(path: Path, data: bytes) -> None:
+    """Write sensitive secret material with owner-only permissions (0600 on POSIX)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if os.name == "posix":
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+        finally:
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
+    else:
+        path.write_bytes(data)
+
+
+def _harden_secret_file(path: Path) -> None:
+    if os.name == "posix" and path.exists():
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+
+
 def load_or_create_token() -> str:
     if TOKEN_FILE.exists():
+        _harden_secret_file(TOKEN_FILE)
         tok = TOKEN_FILE.read_text(encoding="utf-8").strip()
         if tok:
             return tok
     tok = "nn_" + secrets.token_urlsafe(24)
-    TOKEN_FILE.write_text(tok, encoding="utf-8")
+    _write_secret_bytes(TOKEN_FILE, tok.encode("utf-8"))
     return tok
 
 
@@ -168,9 +212,9 @@ def ensure_tls_certs() -> None:
                                serialization.NoEncryption())
 
     ca_cert_p.write_bytes(ca_cert.public_bytes(serialization.Encoding.PEM))
-    ca_key_p.write_bytes(pem_key(ca_key))
+    _write_secret_bytes(ca_key_p, pem_key(ca_key))
     srv_cert_p.write_bytes(srv_cert.public_bytes(serialization.Encoding.PEM))
-    srv_key_p.write_bytes(pem_key(srv_key))
+    _write_secret_bytes(srv_key_p, pem_key(srv_key))
 
 
 def local_ipv4s() -> list[str]:
