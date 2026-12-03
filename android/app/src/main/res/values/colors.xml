@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- nn远程 UI Tokens：基于 UI Moments 单色层级 -->
+    <!-- nn远程 UI Tokens：基于 UI Moments 单色静奢层级 -->
     <color name="nn_brand_1">#3A7BFC</color>
     <color name="nn_brand_2">#2463E6</color>
     <color name="nn_brand_light">#EBF2FF</color>
@@ -14,6 +14,8 @@
     <color name="nn_light_card">#FFFFFF</color>
     <color name="nn_light_input">#F2F2F3</color>
     <color name="nn_light_pill">#E7E7E9</color>
+    <color name="nn_light_line">#1718181B</color>
+    <color name="nn_light_line_strong">#3318181B</color>
     <color name="nn_text_primary">#18181B</color>
     <color name="nn_text_secondary">#45454B</color>
     <color name="nn_text_hint">#6B6B72</color>
@@ -29,6 +31,8 @@
     <color name="nn_card_glass">#E0222225</color>
     <color name="nn_mask_bg">#700B0B0C</color>
     <color name="nn_divider">#19FAFAFA</color>
+    <color name="nn_dark_line">#17FAFAFA</color>
+    <color name="nn_dark_line_strong">#33FAFAFA</color>
 
     <color name="nn_white">#FAFAFA</color>
     <color name="nn_white_alpha_50">#80FAFAFA</color>
@@ -36,6 +40,18 @@
     <color name="nn_white_alpha_15">#1FFAFAFA</color>
     <color name="nn_grey_3">#96969D</color>
     <color name="nn_green_online">#22C55E</color>
+    <color name="nn_amber_warn">#E09A2B</color>
+    <color name="nn_amber_warn_dark">#FFC46B</color>
     <color name="nn_red_alert">#F2555A</color>
     <color name="nn_roller_bg">#99222225</color>
+
+    <!-- 操作系统徽标配对色（亮色高对比克制点缀） -->
+    <color name="nn_os_windows_bg">#EBF2FF</color>
+    <color name="nn_os_windows_fg">#2463E6</color>
+    <color name="nn_os_linux_bg">#FDF1E8</color>
+    <color name="nn_os_linux_fg">#B54D1A</color>
+    <color name="nn_os_ohos_bg">#E7F4F6</color>
+    <color name="nn_os_ohos_fg">#246378</color>
+    <color name="nn_os_macos_bg">#ECECEF</color>
+    <color name="nn_os_macos_fg">#3F3F46</color>
 </resources>

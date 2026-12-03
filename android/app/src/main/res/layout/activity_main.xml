@@ -6,6 +6,111 @@
     android:fitsSystemWindows="true"
     android:orientation="vertical">
 
+    <!-- 剪贴板 nn1: 配对码温和自动检测横幅（跨根 Tab 可见） -->
+    <LinearLayout
+        android:id="@+id/clipboardBanner"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginHorizontal="16dp"
+        android:layout_marginTop="10dp"
+        android:background="@drawable/bg_light_card_12"
+        android:elevation="3dp"
+        android:orientation="vertical"
+        android:padding="14dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <FrameLayout
+                android:id="@+id/clipIconWrap"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:background="@drawable/bg_nn_circle_btn"
+                android:backgroundTint="@color/nn_brand_light">
+
+                <ImageView
+                    android:layout_width="18dp"
+                    android:layout_height="18dp"
+                    android:layout_gravity="center"
+                    android:src="@drawable/ic_nn_clipboard_16"
+                    android:tint="@color/nn_brand_1" />
+            </FrameLayout>
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="12dp"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/tvClipTitle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="检测到新的 nn1 配对码"
+                    android:textColor="@color/nn_text_primary"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvClipSub"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="是否立即导入并连接此设备？"
+                    android:textColor="@color/nn_text_secondary"
+                    android:textSize="12sp" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:gravity="end"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/btnClipIgnore"
+                android:layout_width="wrap_content"
+                android:layout_height="44dp"
+                android:minWidth="76dp"
+                android:background="@drawable/bg_light_pill"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:paddingHorizontal="18dp"
+                android:stateListAnimator="@animator/nn_press_scale"
+                android:text="忽略"
+                android:textColor="@color/nn_text_secondary"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btnClipImport"
+                android:layout_width="wrap_content"
+                android:layout_height="44dp"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_light_pill"
+                android:backgroundTint="@color/nn_brand_1"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:paddingHorizontal="18dp"
+                android:stateListAnimator="@animator/nn_press_scale"
+                android:text="导入并连接"
+                android:textColor="@color/nn_white"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+    </LinearLayout>
+
     <!-- 主内容路由容器 -->
     <FrameLayout
         android:layout_width="match_parent"
@@ -13,7 +118,7 @@
         android:layout_weight="1">
 
         <!-- ======================================================= -->
-        <!-- 1. 一级首页 Tab1：可控设备列表 -->
+        <!-- 1. 一级首页 Tab1：可控设备列表（支持多设备簿） -->
         <!-- ======================================================= -->
         <ScrollView
             android:id="@+id/viewDeviceList"
@@ -29,10 +134,10 @@
                 android:paddingTop="14dp"
                 android:paddingBottom="24dp">
 
-                <!-- 顶栏：可控设备 + 全部设备胶囊 -->
+                <!-- 顶栏：可控设备 + 添加设备 + 刷新 -->
                 <LinearLayout
                     android:layout_width="match_parent"
-                    android:layout_height="44dp"
+                    android:layout_height="48dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal">
 
@@ -46,158 +151,81 @@
                         android:textStyle="bold" />
 
                     <LinearLayout
+                        android:id="@+id/btnAddDevice"
+                        android:layout_width="wrap_content"
+                        android:layout_height="44dp"
+                        android:layout_marginEnd="8dp"
+                        android:background="@drawable/bg_light_pill"
+                        android:backgroundTint="@color/nn_brand_1"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center_vertical"
+                        android:paddingHorizontal="14dp"
+                        android:stateListAnimator="@animator/nn_press_scale">
+
+                        <ImageView
+                            android:layout_width="14dp"
+                            android:layout_height="14dp"
+                            android:src="@drawable/ic_nn_plus_16"
+                            android:tint="@color/nn_white" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="5dp"
+                            android:text="添加设备"
+                            android:textColor="@color/nn_white"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <LinearLayout
                         android:id="@+id/btnTopRefresh"
                         android:layout_width="wrap_content"
-                        android:layout_height="30dp"
+                        android:layout_height="44dp"
                         android:background="@drawable/bg_light_pill"
                         android:clickable="true"
                         android:focusable="true"
                         android:gravity="center_vertical"
-                        android:paddingHorizontal="12dp"
-    android:stateListAnimator="@animator/nn_press_scale">
+                        android:paddingHorizontal="14dp"
+                        android:stateListAnimator="@animator/nn_press_scale">
 
                         <ImageView
-                            android:layout_width="16dp"
-                            android:layout_height="16dp"
-                            android:src="@drawable/ic_home_all_devices" />
+                            android:layout_width="15dp"
+                            android:layout_height="15dp"
+                            android:src="@drawable/ic_nn_reconnect_16"
+                            android:tint="@color/nn_text_primary" />
 
                         <TextView
                             android:id="@+id/topRefreshLabel"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginStart="5dp"
-                            android:text="全部设备"
+                            android:text="刷新"
                             android:textColor="@color/nn_text_primary"
                             android:textSize="13sp" />
                     </LinearLayout>
                 </LinearLayout>
 
-                <!-- 分组标题：在线设备 1 -->
+                <!-- 分组标题：我的设备 -->
                 <TextView
                     android:id="@+id/deviceGroupHeader"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="14dp"
-                    android:drawableEnd="@drawable/ic_chevron_up_14"
-                    android:drawablePadding="6dp"
+                    android:fontFeatureSettings="tnum"
                     android:gravity="center_vertical"
-                    android:text="在线设备 1"
-                    android:textColor="#5E6061"
-                    android:textSize="14sp" />
+                    android:text="我的设备"
+                    android:textColor="@color/nn_text_secondary"
+                    android:textSize="13sp" />
 
-                <!-- 正版左图右文白底横卡 -->
+                <!-- 动态多设备卡片列表容器 -->
                 <LinearLayout
-                    android:id="@+id/deviceListCard"
+                    android:id="@+id/deviceListContainer"
                     android:layout_width="match_parent"
-                    android:layout_height="72dp"
+                    android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
-                    android:background="@drawable/bg_light_card_12"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-    android:stateListAnimator="@animator/nn_press_scale">
-
-                    <FrameLayout
-                        android:id="@+id/listPreviewBox"
-                        android:layout_width="124dp"
-                        android:layout_height="match_parent"
-                        android:background="#D9E2EF">
-
-                        <ImageView
-                            android:id="@+id/listPreviewIv"
-                            android:layout_width="match_parent"
-                            android:layout_height="match_parent"
-                            android:scaleType="centerCrop"
-                            android:src="@drawable/wallpaper_windows" />
-
-                        <LinearLayout
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:minHeight="14dp"
-                            android:layout_gravity="top|start"
-                            android:layout_margin="4dp"
-                            android:background="@drawable/bg_nn_pill_dark"
-                            android:gravity="center_vertical"
-                            android:paddingHorizontal="4dp">
-
-                            <View
-                                android:id="@+id/listStatusDot"
-                                android:layout_width="5dp"
-                                android:layout_height="5dp"
-                                android:background="@color/nn_grey_3" />
-
-                            <TextView
-                                android:id="@+id/listStatusText"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_marginStart="3dp"
-                                android:text="检查中"
-                                android:textColor="@color/nn_white"
-                                android:textSize="9sp" />
-                        </LinearLayout>
-                    </FrameLayout>
-
-                    <LinearLayout
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:orientation="vertical"
-                        android:paddingStart="12dp"
-                        android:paddingEnd="6dp">
-
-                        <TextView
-                            android:id="@+id/listHostNameTv"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:ellipsize="end"
-                            android:maxLines="1"
-                            android:text="我的电脑"
-                            android:textColor="@color/nn_text_primary"
-                            android:textSize="16sp" />
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:gravity="center_vertical"
-                            android:orientation="horizontal">
-
-                            <FrameLayout
-                                android:layout_width="16dp"
-                                android:layout_height="16dp"
-                                android:background="@drawable/bg_os_badge">
-
-                                <ImageView
-                                    android:layout_width="10dp"
-                                    android:layout_height="10dp"
-                                    android:layout_gravity="center"
-                                    android:src="@drawable/ic_toolbar_windows_24"
-                                    android:tint="@color/nn_white" />
-                            </FrameLayout>
-
-                            <TextView
-                                android:id="@+id/listSpecsTv"
-                                android:visibility="gone"
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_marginStart="7dp"
-                                android:layout_weight="1"
-                                android:ellipsize="end"
-                                android:maxLines="1"
-                                android:text="正在获取设备..."
-                                android:textColor="@color/nn_text_secondary"
-                                android:textSize="12sp" />
-                        </LinearLayout>
-                    </LinearLayout>
-
-                    <ImageView
-                        android:layout_width="16dp"
-                        android:layout_height="16dp"
-                        android:layout_marginEnd="10dp"
-                        android:src="@drawable/ic_arrow_right_16"
-                        android:tint="#A4A4A4" />
-                </LinearLayout>
+                    android:orientation="vertical" />
             </LinearLayout>
         </ScrollView>
 
@@ -260,18 +288,36 @@
                             android:textSize="11sp" />
                     </LinearLayout>
 
-                    <TextView
-                        android:id="@+id/detailHostTitle"
+                    <LinearLayout
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="10dp"
                         android:layout_weight="1"
-                        android:ellipsize="end"
-                        android:maxLines="1"
-                        android:text="我的电脑"
-                        android:textColor="@color/nn_text_primary"
-                        android:textSize="18sp"
-                        android:textStyle="bold" />
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:id="@+id/detailHostTitle"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:text="我的电脑"
+                            android:textColor="@color/nn_text_primary"
+                            android:textSize="17sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/detailHostMeta"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:fontFeatureSettings="tnum"
+                            android:maxLines="1"
+                            android:text=""
+                            android:textColor="@color/nn_text_secondary"
+                            android:textSize="11sp"
+                            android:visibility="gone" />
+                    </LinearLayout>
 
                     <FrameLayout
                         android:id="@+id/btnDetailMoreMenu"
@@ -488,6 +534,7 @@
                                 android:src="@drawable/ic_yellow_folder" />
 
                             <TextView
+                                android:id="@+id/qaExplorerTv"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="6dp"
@@ -544,6 +591,7 @@
                                 android:tint="@color/nn_text_primary" />
 
                             <TextView
+                                android:id="@+id/qaTaskMgrTv"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="6dp"
@@ -577,6 +625,7 @@
                                 android:src="@drawable/ic_tool_terminal" />
 
                             <TextView
+                                android:id="@+id/qaCmdTv"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="6dp"

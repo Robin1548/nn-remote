@@ -10,8 +10,8 @@ android {
         applicationId 'com.yg.nnremote'
         minSdk 26
         targetSdk 35
-        versionCode 101
-        versionName '1.0.1'
+        versionCode 102
+        versionName '1.1.0'
 
         ndk {
             abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64'
@@ -61,6 +61,44 @@ android {
         abortOnError false
     }
 
+    testOptions {
+        unitTests.returnDefaultValues = true
+        unitTests.all { Test t ->
+            // Windows + JDK 18 解析 Gradle UTF-8 @argfile 时按本地代码页解码，
+            // 若工作目录含非 ASCII 字符（如中文目录名），将非 ASCII 路径的类目录镜像到系统纯 ASCII 临时目录，
+            // 确保 testDebugUnitTest 在任意目录都能稳定运行且不污染仓库工作区。
+            t.doFirst {
+                def isWin = System.getProperty('os.name', '').toLowerCase(Locale.ROOT).contains('win')
+                if (!isWin) return
+                def hasNonAscii = { File f -> f != null && !f.absolutePath.chars().allMatch { it < 128 } }
+                def origCp = t.classpath.files
+                if (!origCp.any(hasNonAscii)) return
+                def tmpRoot = new File(System.getProperty('java.io.tmpdir'),
+                        "nnremote-ut-${Integer.toHexString(projectDir.absolutePath.hashCode())}")
+                if (tmpRoot.exists()) tmpRoot.deleteDir()
+                tmpRoot.mkdirs()
+                def remapped = []
+                int idx = 0
+                origCp.each { File f ->
+                    if (f.exists() && hasNonAscii(f)) {
+                        def dst = new File(tmpRoot, "cp_${idx++}_${f.name}")
+                        if (f.isDirectory()) {
+                            project.copy { from f; into dst }
+                        } else {
+                            dst.parentFile.mkdirs()
+                            java.nio.file.Files.copy(f.toPath(), dst.toPath(),
+                                    java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                        }
+                        remapped << dst
+                    } else {
+                        remapped << f
+                    }
+                }
+                t.classpath = project.files(remapped)
+            }
+        }
+    }
+
     packaging {
         jniLibs {
             useLegacyPackaging true
@@ -89,4 +127,7 @@ dependencies {
     implementation 'org.bouncycastle:bcpkix-jdk18on:1.78.1'
     implementation 'org.jcodec:jcodec:0.2.5'
     implementation 'org.jmdns:jmdns:3.5.9'
+
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
 }

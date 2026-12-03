@@ -43,13 +43,45 @@ public class PhysicalNetHelper {
     private static volatile Context appCtx;
     private static final ConnectionPool SHARED_POOL = new ConnectionPool(8, 60, TimeUnit.SECONDS);
     private static final Map<String, OkHttpClient> CLIENT_CACHE = new ConcurrentHashMap<>();
+    private static final int MAX_CLIENT_CACHE = 8;
     private static final X509TrustManager TRUST_ALL_TM = createTrustAllTm();
     private static final SSLSocketFactory TRUST_ALL_SF = createTrustAllSf(TRUST_ALL_TM);
+    private static volatile OkHttpClient FALLBACK_CLIENT;
 
     public static void init(Context ctx) {
         if (ctx != null && appCtx == null) {
             appCtx = ctx.getApplicationContext();
         }
+    }
+
+    /** 共享的兜底客户端（避免多次 new HostAgentClient 重复分配 OkHttpClient 线程池与连接池）。 */
+    public static OkHttpClient getFallbackClient() {
+        OkHttpClient c = FALLBACK_CLIENT;
+        if (c != null) return c;
+        synchronized (PhysicalNetHelper.class) {
+            if (FALLBACK_CLIENT == null) {
+                OkHttpClient.Builder b = new OkHttpClient.Builder()
+                        .connectionPool(SHARED_POOL)
+                        .proxy(Proxy.NO_PROXY)
+                        .connectTimeout(4, TimeUnit.SECONDS)
+                        .readTimeout(20, TimeUnit.SECONDS)
+                        .writeTimeout(45, TimeUnit.SECONDS);
+                if (TRUST_ALL_SF != null) {
+                    b.sslSocketFactory(TRUST_ALL_SF, TRUST_ALL_TM);
+                    b.hostnameVerifier((h, s) -> true);
+                }
+                FALLBACK_CLIENT = b.build();
+            }
+            return FALLBACK_CLIENT;
+        }
+    }
+
+    /** 网络接口切换（Wi-Fi <-> 5G / 断开恢复）时清理已失效的网卡绑定客户端缓存并刷新连接池。 */
+    public static void onNetworkChanged() {
+        CLIENT_CACHE.clear();
+        try {
+            SHARED_POOL.evictAll();
+        } catch (Exception ignored) {}
     }
 
     @SuppressLint("CustomX509TrustManager")
@@ -344,6 +376,9 @@ public class PhysicalNetHelper {
         }
 
         OkHttpClient built = b.build();
+        if (CLIENT_CACHE.size() >= MAX_CLIENT_CACHE) {
+            CLIENT_CACHE.clear();
+        }
         CLIENT_CACHE.put(key, built);
         return built;
     }

@@ -84,7 +84,61 @@
                 android:scaleType="fitCenter"
                 android:visibility="gone" />
 
-            <!-- 网络状态 HUD：#CC242429 底 6dp 圆角，11sp 70% 白，右上 12dp -->
+            <!-- 断线重连轻量级顶部状态胶囊（UI Moments 深炭发丝描边，自动避开右上角 HUD） -->
+            <LinearLayout
+                android:id="@+id/reconnectBanner"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minHeight="44dp"
+                android:layout_gravity="top|center_horizontal"
+                android:layout_marginTop="56dp"
+                android:background="@drawable/bg_nn_reconnect_pill"
+                android:elevation="6dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="14dp"
+                android:paddingTop="4dp"
+                android:paddingEnd="8dp"
+                android:paddingBottom="4dp"
+                android:visibility="gone">
+
+                <ImageView
+                    android:id="@+id/reconnectIconIv"
+                    android:layout_width="15dp"
+                    android:layout_height="15dp"
+                    android:src="@drawable/ic_nn_reconnect_16"
+                    android:tint="@color/nn_amber_warn_dark" />
+
+                <TextView
+                    android:id="@+id/reconnectBannerTv"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:fontFeatureSettings="tnum"
+                    android:maxLines="1"
+                    android:text="网络波动，正在重新连接..."
+                    android:textColor="@color/nn_white"
+                    android:textSize="12sp" />
+
+                <TextView
+                    android:id="@+id/btnReconnectNow"
+                    android:layout_width="wrap_content"
+                    android:layout_height="36dp"
+                    android:minWidth="48dp"
+                    android:layout_marginStart="8dp"
+                    android:background="@drawable/nn_ic_hj"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:paddingHorizontal="12dp"
+                    android:stateListAnimator="@animator/nn_press_scale"
+                    android:text="重试"
+                    android:textColor="@color/nn_brand_1"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <!-- 增强性能 HUD：深炭磨砂底 + 1dp 发丝描边 + 8dp 圆角 + 等宽数字，点击切换精简/详细 -->
             <TextView
                 android:id="@+id/statsHudTv"
                 android:layout_width="wrap_content"
@@ -93,15 +147,16 @@
                 android:layout_marginTop="12dp"
                 android:layout_marginEnd="12dp"
                 android:background="@drawable/bg_nn_hud"
-                android:clickable="false"
-                android:focusable="false"
+                android:clickable="true"
+                android:focusable="true"
                 android:fontFeatureSettings="tnum"
                 android:lineSpacingExtra="2dp"
-                android:paddingHorizontal="8dp"
-                android:paddingVertical="4dp"
-                android:text="直连中..."
-                android:textColor="#B2FFFFFF"
-                android:textSize="11sp" />
+                android:paddingHorizontal="9dp"
+                android:paddingVertical="5dp"
+                android:stateListAnimator="@animator/nn_press_scale"
+                android:text="连接中..."
+                android:textColor="@color/nn_white_alpha_70"
+                android:textSize="10.5sp" />
 
             <!-- 鼠标三键层（布局 dk，仅指针模式）：左/右键距底 80dp；滚轮条 24×100dp 距底 200dp、右 20dp；中键贴滚轮左侧 10dp -->
             <FrameLayout
