@@ -27,11 +27,14 @@ jobs:
 
       - name: Resolve tag and version
         id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag }}" ]; then
-            TAG="${{ inputs.tag }}"
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${INPUT_TAG:-}" ]; then
+            TAG="${INPUT_TAG}"
           elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             TAG="${GITHUB_REF#refs/tags/}"
           elif [ -f VERSION ]; then
@@ -73,9 +76,9 @@ jobs:
             echo "No release keystore secret configured; falling back to debug signing."
             exit 0
           fi
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/release.jks
-          cat > android/keystore.properties <<EOF
-          storeFile=release.jks
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "${GITHUB_WORKSPACE}/android/release.jks"
+          cat > "${GITHUB_WORKSPACE}/android/keystore.properties" <<EOF
+          storeFile=${GITHUB_WORKSPACE}/android/release.jks
           storePassword=${ANDROID_KEYSTORE_PASSWORD}
           keyAlias=${ANDROID_KEY_ALIAS}
           keyPassword=${ANDROID_KEY_PASSWORD}

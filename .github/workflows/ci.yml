@@ -99,12 +99,15 @@ jobs:
           done
 
       - name: Check whitespace errors (git diff --check)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         shell: bash
         run: |
           set -euo pipefail
           git diff --check
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            git diff --check "${{ github.event.pull_request.base.sha }}..HEAD"
+          if [ "${EVENT_NAME}" = "pull_request" ] && [ -n "${PR_BASE_SHA:-}" ]; then
+            git diff --check "${PR_BASE_SHA}..HEAD"
           elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
             git diff --check HEAD~1..HEAD
           fi
