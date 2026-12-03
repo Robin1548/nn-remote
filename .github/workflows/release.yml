@@ -1,0 +1,251 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.1.0); defaults to v<VERSION>'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  resolve-meta:
+    name: Resolve Release Metadata
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve tag and version
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          elif [ -f VERSION ]; then
+            TAG="v$(tr -d ' \t\r\n' < VERSION)"
+          else
+            TAG="v0.0.0-dev"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+  build-android:
+    name: Build Android APK
+    needs: resolve-meta
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Configure release keystore (if provided)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "No release keystore secret configured; falling back to debug signing."
+            exit 0
+          fi
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/release.jks
+          cat > android/keystore.properties <<EOF
+          storeFile=release.jks
+          storePassword=${ANDROID_KEYSTORE_PASSWORD}
+          keyAlias=${ANDROID_KEY_ALIAS}
+          keyPassword=${ANDROID_KEY_PASSWORD}
+          EOF
+
+      - name: Build release APKs
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Stage Android APKs
+        shell: bash
+        env:
+          VERSION: ${{ needs.resolve-meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-artifacts/android
+          shopt -s nullglob
+          apks=(android/app/build/outputs/apk/release/*.apk)
+          if [ ${#apks[@]} -eq 0 ]; then
+            echo "ERROR: No release APK produced."
+            exit 1
+          fi
+          for apk in "${apks[@]}"; do
+            base="$(basename "$apk")"
+            cp "$apk" "release-artifacts/android/nn-remote-${VERSION}-${base}"
+          done
+          ls -lh release-artifacts/android
+
+      - name: Upload Android artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apks
+          path: release-artifacts/android/*.apk
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows Installer (NSIS)
+    needs: resolve-meta
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: host/requirements.txt
+
+      - name: Ensure NSIS is available
+        shell: powershell
+        run: |
+          $nsisDir = "C:\Program Files (x86)\NSIS"
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            if (-not (Test-Path (Join-Path $nsisDir "makensis.exe"))) {
+              choco install nsis -y --no-progress
+            }
+            if (Test-Path $nsisDir) {
+              Add-Content -Path $env:GITHUB_PATH -Value $nsisDir
+            }
+          }
+
+      - name: Build Windows NSIS installer
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not (Test-Path "packaging\windows\build.ps1")) {
+            throw "packaging\windows\build.ps1 not found."
+          }
+          & powershell -NoProfile -ExecutionPolicy Bypass -File "packaging\windows\build.ps1"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Windows packaging failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Stage Windows installer
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path "release-artifacts\windows" | Out-Null
+          $candidates = @()
+          foreach ($dir in @("dist", "packaging\windows\dist", "packaging\windows")) {
+            if (Test-Path $dir) {
+              $candidates += Get-ChildItem -Path $dir -Filter "*.exe" -File | Where-Object {
+                $_.Name -match "(?i)(setup|installer)" -or $_.Name -match "(?i)^nn-remote-[0-9].*\.exe$"
+              }
+            }
+          }
+          $candidates = $candidates | Sort-Object FullName -Unique
+          if ($candidates.Count -eq 0) {
+            throw "No Windows NSIS installer (.exe) found after build."
+          }
+          foreach ($item in $candidates) {
+            Copy-Item -Path $item.FullName -Destination "release-artifacts\windows\" -Force
+          }
+          Get-ChildItem "release-artifacts\windows"
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: release-artifacts/windows/*.exe
+          if-no-files-found: error
+
+  build-linux:
+    name: Build Linux Tarball
+    needs: resolve-meta
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Package Linux tarball
+        shell: bash
+        env:
+          VERSION: ${{ needs.resolve-meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          STAGE="release-artifacts/nn-remote-${VERSION}-linux"
+          mkdir -p "$STAGE"
+          for item in host desktop web relay scripts packaging docs VERSION LICENSE README.md CHANGELOG.md SECURITY.md THIRD_PARTY_NOTICES.md; do
+            if [ -e "$item" ]; then
+              cp -a "$item" "$STAGE/"
+            fi
+          done
+          rm -rf \
+            "$STAGE/packaging/windows" \
+            "$STAGE/host/config.json" \
+            "$STAGE/host/data" \
+            "$STAGE/relay/certs" \
+            "$STAGE/.venv"
+          find "$STAGE" -type d -name '__pycache__' -exec rm -rf {} +
+          find "$STAGE" -type f -name '*.pyc' -delete
+          find "$STAGE" -type f -name '*.sh' -exec chmod +x {} +
+          tar -czf "release-artifacts/nn-remote-${VERSION}-linux.tar.gz" -C release-artifacts "nn-remote-${VERSION}-linux"
+          ls -lh "release-artifacts/nn-remote-${VERSION}-linux.tar.gz"
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-tarball
+          path: release-artifacts/nn-remote-*-linux.tar.gz
+          if-no-files-found: error
+
+  create-release:
+    name: Create Draft Release
+    needs: [resolve-meta, build-android, build-windows, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Draft Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.resolve-meta.outputs.tag }}
+          name: nn-remote ${{ needs.resolve-meta.outputs.tag }}
+          draft: true
+          generate_release_notes: true
+          files: release-assets/*
