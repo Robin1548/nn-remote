@@ -1,0 +1,44 @@
+name: 功能建议 / Feature Request
+description: 提出新功能、体验优化或跨平台适配建议
+title: "[Feat] "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: 目标模块 / Target Component
+      multiple: true
+      options:
+        - 主机端 (host/)
+        - 桌面控制中心 (desktop/)
+        - Android 客户端 (android/)
+        - OpenHarmony 客户端 (ohos/)
+        - Web PWA 客户端 (web/)
+        - 自建中继 (relay/)
+        - 打包部署与文档 (scripts/ / packaging/ / docs/)
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 使用场景与痛点 / Problem Statement
+      description: 说明你希望解决什么问题，或当前流程中哪里不顺手。
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望方案 / Proposed Solution
+      description: 描述你期望的交互方式、配置项、协议变更或命令行为。
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 替代方案或补充说明 / Alternatives & Context
+      description: 如有参考实现、平台限制或兼容性注意事项，可补充在此。
+    validations:
+      required: false

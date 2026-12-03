@@ -1,0 +1,135 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python-tests:
+    name: Python Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: host/requirements.txt
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r host/requirements.txt httpx
+
+      - name: Run Python unit tests
+        run: python -m unittest discover -s tests -v
+
+  node-tests:
+    name: Node Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Run Node unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          test_files=()
+          for f in ohos/tests/*.test.mjs tests/*.mjs; do
+            test_files+=("$f")
+          done
+          if [ ${#test_files[@]} -eq 0 ]; then
+            echo "No Node test files found."
+            exit 1
+          fi
+          echo "Running Node tests: ${test_files[*]}"
+          node --test "${test_files[@]}"
+
+  shell-and-whitespace:
+    name: Shell Syntax & Whitespace Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate shell scripts (LF + bash -n)
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          sh_files=(scripts/*.sh packaging/linux/*.sh)
+          if [ ${#sh_files[@]} -eq 0 ]; then
+            echo "No shell scripts matched scripts/*.sh or packaging/linux/*.sh; skipping."
+            exit 0
+          fi
+          for f in "${sh_files[@]}"; do
+            if grep -q $'\r' "$f"; then
+              echo "ERROR: CRLF line ending detected in $f"
+              exit 1
+            fi
+            echo "Checking syntax: $f"
+            bash -n "$f"
+          done
+
+      - name: Check whitespace errors (git diff --check)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --check
+          if [ "${EVENT_NAME}" = "pull_request" ] && [ -n "${PR_BASE_SHA:-}" ]; then
+            git diff --check "${PR_BASE_SHA}..HEAD"
+          elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            git diff --check HEAD~1..HEAD
+          fi
+
+  android-build:
+    name: Android Debug Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Assemble Android Debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon

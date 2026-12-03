@@ -1,0 +1,82 @@
+name: 问题反馈 / Bug Report
+description: 反馈崩溃、连接异常、输入错误、打包失败或文档不一致等问题
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前请先脱敏！**切勿粘贴完整的 `nn1:` 配对码、`agent_token.txt` 内容或公网服务器私钥。**
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: 涉及模块 / Component
+      multiple: true
+      options:
+        - 主机端 - Windows (host/)
+        - 主机端 - Linux (host/)
+        - 桌面控制中心 (desktop/)
+        - Android 客户端 (android/)
+        - OpenHarmony 客户端 (ohos/)
+        - Web PWA 客户端 (web/)
+        - 自建中继 (relay/)
+        - 脚本与安装包 (scripts/ / packaging/)
+        - 文档与 CI (docs/ / .github/)
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: 版本号或 Commit / Version or Commit
+      placeholder: 例如 v1.1.0 或 main@f62dc77
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: 运行环境 / Environment
+      description: 请注明被控端与控制端的操作系统、桌面会话（如 Windows 11 24H2 / Ubuntu 24.04 X11 / Wayland）、Python 版本、显卡型号与网络路径（局域网 / P2P / 中继）。
+      placeholder: |
+        - 被控端：Windows 11 / Ubuntu 24.04 (X11), Python 3.11, RTX 4060
+        - 控制端：Android 15 / Web Chrome / Linux Desktop
+        - 网络路径：局域网直连 / UDP P2P / 自建中继
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 / Steps to Reproduce
+      placeholder: |
+        1. 启动 ...
+        2. 点击或执行 ...
+        3. 观察到 ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期行为 / Expected Behavior
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际行为与日志 / Actual Behavior & Logs
+      description: 粘贴脱敏后的关键日志（如 `host/data/agent.log` 或浏览器控制台错误）。
+      render: text
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 提交前确认 / Checklist
+      options:
+        - label: 我已确认日志与截图中不包含 `nn1:` 配对码、访问令牌或私钥。
+          required: true
