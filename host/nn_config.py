@@ -162,6 +162,8 @@ def ensure_tls_certs() -> None:
     ca_cert_p, ca_key_p = CERTS_DIR / "nn_ca_cert.pem", CERTS_DIR / "nn_ca_key.pem"
     srv_cert_p, srv_key_p = CERTS_DIR / "server_cert.pem", CERTS_DIR / "server_key.pem"
     if all(p.exists() for p in (ca_cert_p, ca_key_p, srv_cert_p, srv_key_p)):
+        _harden_secret_file(ca_key_p)
+        _harden_secret_file(srv_key_p)
         return
     try:
         from cryptography import x509

@@ -138,10 +138,23 @@ def verify_token(
     return True
 
 
+_RPC_SAFE_PATH_RE = re.compile(r"^/api/[A-Za-z0-9_./-]+$")
+
+
+def _unquote_fixpoint(s: str, max_rounds: int = 5) -> str:
+    cur = s
+    for _ in range(max_rounds):
+        nxt = unquote(cur)
+        if nxt == cur:
+            break
+        cur = nxt
+    return cur
+
+
 def _is_pair_path(path: str) -> bool:
     if not path:
         return False
-    norm = posixpath.normpath(unquote(path).replace("\\", "/"))
+    norm = posixpath.normpath(_unquote_fixpoint(path).replace("\\", "/"))
     return norm in ("/pair", "/nn/pair") or norm.startswith("/pair/") or norm.startswith("/nn/pair/")
 
 
@@ -227,24 +240,20 @@ def _validate_pair_request(request: Request) -> None:
 
 
 def _sanitize_relay_rpc_path(raw_path: object) -> Optional[str]:
-    """Validate tunneled relay RPC path: strictly normalized under /api/, zero traversal."""
+    """Validate tunneled relay RPC path: strict allowlist under /api/, zero percent-encoding or traversal."""
     if not isinstance(raw_path, str) or not raw_path:
         return None
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_path):
+    # All legitimate host /api/* endpoints are fixed ASCII routes without percent-encoded path params.
+    # Rejecting '%' outright eliminates double/multi percent-encoding normalization bypasses (e.g. %252e%252e).
+    if "%" in raw_path or "//" in raw_path:
         return None
-    if "?" in raw_path or "#" in raw_path or "\\" in raw_path:
+    if not _RPC_SAFE_PATH_RE.match(raw_path):
         return None
-    decoded = unquote(raw_path)
-    if "\\" in decoded or ".." in decoded.split("/") or ".." in raw_path.split("/"):
+    segments = raw_path.split("/")[1:]
+    if any(seg in ("", ".", "..") for seg in segments):
         return None
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in decoded):
-        return None
-    if not raw_path.startswith("/"):
-        return None
-    norm = posixpath.normpath(decoded)
-    if norm != decoded.rstrip("/") and not (decoded.endswith("/") and norm == decoded[:-1]):
-        return None
-    if not norm.startswith("/api/"):
+    norm = posixpath.normpath(raw_path)
+    if norm != raw_path or not norm.startswith("/api/"):
         return None
     return norm
 

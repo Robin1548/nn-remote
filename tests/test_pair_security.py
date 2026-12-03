@@ -184,15 +184,25 @@ class TestPairSecurityAndApiInfo(unittest.TestCase):
             "/pair",
             "/api/../pair",
             "/api/%2e%2e/pair",
+            "/api/%252e%252e/pair",
+            "/api/%25252e%25252e/pair",
             "/api/..%2fpair",
+            "/api/%2e%2e%2fpair",
+            "/api/./info",
+            "/api//info",
             "/api/files\\..\\pair",
             "/api/health?foo=bar",
             "/ca.crt",
         ]
         for bad in bad_paths:
             with self.subTest(path=bad):
+                self.assertIsNone(self.server._sanitize_relay_rpc_path(bad))
                 res = asyncio.run(self.server._handle_relay_rpc({"id": "1", "method": "GET", "path": bad}))
                 self.assertEqual(res["status"], 400)
+        # Valid API routes continue to pass cleanly
+        for good in ("/api/health", "/api/files/list", "/api/preview.jpg", "/api/stream.bin"):
+            with self.subTest(good=good):
+                self.assertEqual(self.server._sanitize_relay_rpc_path(good), good)
 
 
 class TestQrSvgAndNnp2Hardening(unittest.TestCase):
