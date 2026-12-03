@@ -36,6 +36,8 @@ node --test ohos/tests/client.test.mjs  # Node.js 24+
 python -m unittest discover -s tests
 ```
 
+Python 用例在非 Windows 环境会跳过依赖 Win32 的测试；完整主机端验证仍需在 Windows 上运行。
+
 测试覆盖配对解析、STUN 事务和来源校验、分片乱序、XOR 恢复、NACK、关键帧恢复、IPv6 和 IPv4 候选切换、渲染首帧门控、输入坐标以及断开键鼠释放。验证跨网时，请让 Windows 和开鸿接入不同的互联网网络，观察「UDP P2P · IPv6」「UDP P2P · 跨网」或「HTTPS 中继」的实际线路，并验证画面、拖动、键盘和输入法。代码测试和打包不代表已经测得穿透率、画面延迟或键鼠延迟。
 
 首版方向为 **开鸿端主控 Windows**。开鸿被控端、多显示器选择、音频、文件传输和剪贴板未纳入此版本。

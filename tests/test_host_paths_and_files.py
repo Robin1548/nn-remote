@@ -14,6 +14,7 @@ if str(HOST_DIR) not in sys.path:
 
 
 class TestHostPathsAndFileManager(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "win32", "Requires Windows user32")
     def test_win_display_backup_file_uses_data_dir(self):
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp) / "custom_data"
