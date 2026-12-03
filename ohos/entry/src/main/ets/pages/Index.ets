@@ -1,4 +1,5 @@
 import { image } from '@kit.ImageKit';
+import { ShareScreen } from './ShareScreen';
 import { cursorStyle, windowsKey } from '../core/Input';
 import { PairStore, decodePairing } from '../core/PairStore';
 import { KEY, Pairing, Rect, VideoFrame, fitVideo, parsePairing } from '../core/Protocol';
@@ -18,6 +19,7 @@ const VIEWPORT_ID = 'nn-viewport';
 @Component
 struct Index {
   @StorageProp('nnForeground') @Watch('foregroundChanged') foreground: boolean = true;
+  @State private shareMode: boolean = false;
   @State private state: SessionState = idleState();
   @State private pair: Pairing | undefined = undefined;
   @State private code: string = '';
@@ -391,6 +393,18 @@ struct Index {
     Column() {
       this.header()
       if (this.state.phase === 'idle' || this.state.phase === 'failed') {
+        Row({ space: 8 }) {
+          Button('连接设备').fontSize(14).type(ButtonType.Normal)
+            .backgroundColor(this.shareMode ? Color.White : ACCENT).fontColor(this.shareMode ? INK : Color.White)
+            .onClick(() => { this.shareMode = false; })
+          Button('共享这台开鸿').fontSize(14).type(ButtonType.Normal)
+            .backgroundColor(this.shareMode ? ACCENT : Color.White).fontColor(this.shareMode ? Color.White : INK)
+            .onClick(() => { this.shareMode = true; })
+        }.width('100%').padding({ left: 20, right: 20, top: 10, bottom: 4 })
+      }
+      if (this.shareMode) {
+        ShareScreen()
+      } else if (this.state.phase === 'idle' || this.state.phase === 'failed') {
         this.pairing()
       } else {
         this.connected()

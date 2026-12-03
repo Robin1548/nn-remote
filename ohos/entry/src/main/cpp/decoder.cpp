@@ -1,3 +1,4 @@
+#include "share.h"
 #include <multimedia/player_framework/native_avbuffer.h>
 #include <multimedia/player_framework/native_avcapability.h>
 #include <multimedia/player_framework/native_avcodec_videodecoder.h>
@@ -236,6 +237,7 @@ napi_value Init(napi_env env, napi_value exports)
         {"stop", nullptr, Stop, nullptr, nullptr, nullptr, napi_default, data},
     };
     napi_define_properties(env, exports, sizeof(props) / sizeof(props[0]), props);
+    RegisterShare(env, exports);
     return exports;
 }
 

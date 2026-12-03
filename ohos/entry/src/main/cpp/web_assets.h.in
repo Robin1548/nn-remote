@@ -1,0 +1,6 @@
+#pragma once
+
+namespace nn::web {
+inline constexpr char index[] = R"NNWebAsset(@nn_html@)NNWebAsset";
+inline constexpr char viewer[] = R"NNWebAsset(@nn_js@)NNWebAsset";
+}
