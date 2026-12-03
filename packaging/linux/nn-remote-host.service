@@ -1,0 +1,30 @@
+[Unit]
+Description=nn-remote Linux Host Agent
+Documentation=https://github.com/Robin1548/nn-remote
+After=network-online.target graphical-session.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/nn-remote/host
+ExecStart=%h/.local/share/nn-remote/scripts/start_host.sh
+
+# 自动继承 systemd --user 管理器中已导入的图形会话变量（X11 / Wayland）。
+# 若桌面登录环境未自动导入 DISPLAY / XAUTHORITY / WAYLAND_DISPLAY，请在桌面会话中运行：
+#   systemctl --user import-environment DISPLAY XAUTHORITY WAYLAND_DISPLAY XDG_SESSION_TYPE XDG_CURRENT_DESKTOP
+# 或通过 `systemctl --user edit nn-remote-host.service` 添加：
+#   [Service]
+#   Environment=DISPLAY=:0
+#   Environment=XAUTHORITY=%h/.Xauthority
+PassEnvironment=DISPLAY XAUTHORITY WAYLAND_DISPLAY XDG_SESSION_TYPE XDG_RUNTIME_DIR XDG_CURRENT_DESKTOP DBUS_SESSION_BUS_ADDRESS
+Environment=PYTHONUNBUFFERED=1
+
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+KillMode=mixed
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target
