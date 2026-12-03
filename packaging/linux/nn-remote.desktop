@@ -1,0 +1,19 @@
+# nn-remote Linux 桌面控制中心快捷方式模板
+# 由 packaging/linux/install.sh 安装时自动将 @INSTALL_DIR@ 替换为实际安装目录。
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=nn-remote
+Name[zh_CN]=nn 远程控制中心
+GenericName=Remote Desktop Control Center
+GenericName[zh_CN]=远程桌面控制中心
+Comment=Self-hosted low-latency remote desktop host and control center
+Comment[zh_CN]=开源自托管低延迟远程桌面控制中心
+Exec=python3 @EXEC_SCRIPT@
+Icon=@INSTALL_DIR@/web/assets/icons/icon-512.png
+Path=@INSTALL_DIR@
+Terminal=false
+Categories=Network;RemoteAccess;Utility;
+Keywords=remote;desktop;screen;control;nn-remote;
+StartupWMClass=nn-remote
+StartupNotify=true
