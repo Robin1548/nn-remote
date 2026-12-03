@@ -98,6 +98,16 @@ user32.ChangeDisplaySettingsExW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(DEV
 user32.ChangeDisplaySettingsExW.restype = wintypes.LONG
 user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
 user32.SetWindowDisplayAffinity.restype = wintypes.BOOL
+user32.GetParent.argtypes = [wintypes.HWND]
+user32.GetParent.restype = wintypes.HWND
+user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.GetWindowLongW.restype = wintypes.LONG
+user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.LONG]
+user32.SetWindowLongW.restype = wintypes.LONG
+user32.SetLayeredWindowAttributes.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_ubyte, wintypes.DWORD]
+user32.SetLayeredWindowAttributes.restype = wintypes.BOOL
+user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, ctypes.c_ssize_t]
+user32.PostMessageW.restype = wintypes.BOOL
 
 
 def list_displays() -> list[dict]:
@@ -284,10 +294,14 @@ class PrivacyOverlay:
             if enabled and not self._active:
                 self._stop_event.clear()
                 ready = threading.Event()
-                self._thread = threading.Thread(target=self._run_window, args=(ready,), daemon=True)
+                started_ok = [False]
+                self._thread = threading.Thread(target=self._run_window, args=(ready, started_ok), daemon=True)
                 self._thread.start()
                 ready.wait(timeout=3.0)
-                self._active = True
+                self._active = bool(started_ok[0])
+                if not self._active:
+                    self._hwnds.clear()
+                    self._affinity_ok = False
             elif not enabled and self._active:
                 self._stop_event.set()
                 for hw in list(self._hwnds):
@@ -302,7 +316,7 @@ class PrivacyOverlay:
                 self._affinity_ok = False
         return self.status()
 
-    def _run_window(self, ready: threading.Event):
+    def _run_window(self, ready: threading.Event, started_ok: list[bool]):
         try:
             import tkinter as tk
 
@@ -328,6 +342,7 @@ class PrivacyOverlay:
             user32.SetLayeredWindowAttributes(hwnd, 0, 255, 0x02)
 
             self._affinity_ok = bool(user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE))
+            started_ok[0] = True
             ready.set()
 
             def poll_stop():
@@ -339,6 +354,7 @@ class PrivacyOverlay:
             root.after(150, poll_stop)
             root.mainloop()
         except Exception:
+            started_ok[0] = False
             ready.set()
 
 

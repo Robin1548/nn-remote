@@ -4,6 +4,14 @@ import threading
 import time
 from typing import Iterable, Optional
 
+from keymap import (
+    ANDROID_KEYCODE_TO_VK,
+    EXTENDED_VKS,
+    SHORTCUTS,
+    VK_MAP,
+    resolve_vk,
+)
+
 try:
     ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
 except Exception:
@@ -64,6 +72,8 @@ kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
 kernel32.GlobalLock.restype = ctypes.c_void_p
 kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
 kernel32.GlobalUnlock.restype = wintypes.BOOL
+kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+kernel32.GlobalFree.restype = wintypes.HGLOBAL
 kernel32.GlobalSize.argtypes = [wintypes.HGLOBAL]
 kernel32.GlobalSize.restype = ctypes.c_size_t
 
@@ -130,111 +140,12 @@ user32.SendInput.restype = wintypes.UINT
 
 _clipboard_lock = threading.Lock()
 
-VK_MAP = {
-    "BACKSPACE": 0x08, "BACK": 0x08,
-    "TAB": 0x09,
-    "ENTER": 0x0D, "RETURN": 0x0D,
-    "SHIFT": 0x10, "LSHIFT": 0xA0, "RSHIFT": 0xA1,
-    "CTRL": 0x11, "CONTROL": 0x11, "LCTRL": 0xA2, "RCTRL": 0xA3,
-    "ALT": 0x12, "MENU": 0x12, "LALT": 0xA4, "RALT": 0xA5,
-    "PAUSE": 0x13, "CAPSLOCK": 0x14, "CAPS": 0x14,
-    "ESC": 0x1B, "ESCAPE": 0x1B,
-    "SPACE": 0x20,
-    "PAGEUP": 0x21, "PGUP": 0x21, "PAGEDOWN": 0x22, "PGDN": 0x22,
-    "END": 0x23, "HOME": 0x24,
-    "LEFT": 0x25, "UP": 0x26, "RIGHT": 0x27, "DOWN": 0x28,
-    "PRINTSCREEN": 0x2C, "PRTSC": 0x2C,
-    "INSERT": 0x2D, "INS": 0x2D, "DELETE": 0x2E, "DEL": 0x2E,
-    "WIN": 0x5B, "LWIN": 0x5B, "META": 0x5B, "RWIN": 0x5C, "APPS": 0x5D,
-    "VOL_MUTE": 0xAD, "MUTE": 0xAD,
-    "VOL_DOWN": 0xAE, "VOLUME_DOWN": 0xAE,
-    "VOL_UP": 0xAF, "VOLUME_UP": 0xAF,
-    "NUMLOCK": 0x90, "NUM_LOCK": 0x90,
-    "SCROLLLOCK": 0x91, "SCROLL_LOCK": 0x91,
-    "SNAPSHOT": 0x2C, "SYSRQ": 0x2C, "BREAK": 0x13,
-    "MEDIA_NEXT": 0xB0, "MEDIA_PREV": 0xB1, "MEDIA_PLAY": 0xB3,
-    "SEMICOLON": 0xBA, "EQUALS": 0xBB, "COMMA": 0xBC, "MINUS": 0xBD,
-    "PERIOD": 0xBE, "SLASH": 0xBF, "GRAVE": 0xC0,
-    "LBRACKET": 0xDB, "BACKSLASH": 0xDC, "RBRACKET": 0xDD, "QUOTE": 0xDE,
-}
-for _i in range(1, 13):
-    VK_MAP[f"F{_i}"] = 0x6F + _i
-for _c in "0123456789":
-    VK_MAP[_c] = ord(_c)
-for _c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
-    VK_MAP[_c] = ord(_c)
-
-EXTENDED_VKS = {
-    0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28,
-    0x2C, 0x2D, 0x2E, 0x5B, 0x5C, 0x5D, 0xA3, 0xA5,
-}
-
-ANDROID_KEYCODE_TO_VK = {
-    4: 0x1B,    # BACK -> ESC
-    7: 0x30, 8: 0x31, 9: 0x32, 10: 0x33, 11: 0x34,
-    12: 0x35, 13: 0x36, 14: 0x37, 15: 0x38, 16: 0x39,
-    19: 0x26, 20: 0x28, 21: 0x25, 22: 0x27,  # DPAD
-    24: 0xAF, 25: 0xAE,
-    61: 0x09, 62: 0x20, 66: 0x0D, 67: 0x08,
-    68: 0xC0, 69: 0xBD, 70: 0xBB, 71: 0xDB, 72: 0xDD,
-    73: 0xDC, 74: 0xBA, 75: 0xDE, 76: 0xBF, 55: 0xBC, 56: 0xBE,
-    111: 0x1B, 112: 0x2E,
-    113: 0x11, 114: 0xA3,
-    115: 0x14, 117: 0x5B, 118: 0x5C,
-    122: 0x24, 123: 0x23, 92: 0x21, 93: 0x22, 124: 0x2D,
-}
-for _idx in range(29, 55):  # KEYCODE_A(29)..KEYCODE_Z(54)
-    ANDROID_KEYCODE_TO_VK[_idx] = ord("A") + (_idx - 29)
-for _idx in range(131, 143):  # KEYCODE_F1(131)..KEYCODE_F12(142)
-    ANDROID_KEYCODE_TO_VK[_idx] = 0x70 + (_idx - 131)
-
-# 完整电脑键盘（符号/Fn/小键盘）用到的 Android KeyEvent 常量。
-ANDROID_KEYCODE_TO_VK.update({
-    57: 0x12,   # KEYCODE_ALT_LEFT -> VK_MENU
-    58: 0x12,   # KEYCODE_ALT_RIGHT
-    59: 0x10,   # KEYCODE_SHIFT_LEFT -> VK_SHIFT
-    60: 0x10,   # KEYCODE_SHIFT_RIGHT
-    82: 0x5D,   # KEYCODE_MENU -> VK_APPS
-    116: 0x91,  # KEYCODE_SCROLL_LOCK
-    120: 0x2C,  # KEYCODE_SYSRQ -> VK_SNAPSHOT
-    121: 0x13,  # KEYCODE_BREAK -> VK_PAUSE
-    143: 0x90,  # KEYCODE_NUM_LOCK
-    144: 0x60, 145: 0x61, 146: 0x62, 147: 0x63, 148: 0x64,
-    149: 0x65, 150: 0x66, 151: 0x67, 152: 0x68, 153: 0x69,
-    154: 0x6F,  # NUMPAD_DIVIDE
-    155: 0x6A,  # NUMPAD_MULTIPLY
-    156: 0x6D,  # NUMPAD_SUBTRACT
-    157: 0x6B,  # NUMPAD_ADD
-    158: 0x6E,  # NUMPAD_DOT
-    159: 0x6C,  # NUMPAD_COMMA -> VK_SEPARATOR
-    160: 0x0D,  # NUMPAD_ENTER
-    161: 0x92,  # NUMPAD_EQUALS -> VK_OEM_NEC_EQUAL
-})
-
 
 def _send_inputs(items: list[INPUT]) -> int:
     if not items:
         return 0
     arr = (INPUT * len(items))(*items)
     return int(user32.SendInput(len(items), arr, ctypes.sizeof(INPUT)))
-
-
-def resolve_vk(key: object) -> Optional[int]:
-    if isinstance(key, int):
-        return ANDROID_KEYCODE_TO_VK.get(key, key)
-    if isinstance(key, str):
-        s = key.strip().upper()
-        if s.startswith("VK_"):
-            s = s[3:]
-        if s in VK_MAP:
-            return VK_MAP[s]
-        if s.startswith("0X"):
-            return int(s, 16)
-        if s.isdigit():
-            return resolve_vk(int(s))
-        if len(s) == 1:
-            return ord(s)
-    return None
 
 
 def send_unicode_text(text: str) -> int:
@@ -307,30 +218,6 @@ def send_combo(keys: list[str]) -> int:
         fl = (KEYEVENTF_EXTENDEDKEY if v in EXTENDED_VKS else 0) | KEYEVENTF_KEYUP
         events.append(INPUT(type=INPUT_KEYBOARD, union=_INPUT_UNION(ki=KEYBDINPUT(wVk=v, wScan=0, dwFlags=fl))))
     return _send_inputs(events)
-
-
-SHORTCUTS = {
-    "copy": ["CTRL", "C"],
-    "paste": ["CTRL", "V"],
-    "cut": ["CTRL", "X"],
-    "undo": ["CTRL", "Z"],
-    "redo": ["CTRL", "Y"],
-    "select_all": ["CTRL", "A"],
-    "save": ["CTRL", "S"],
-    "find": ["CTRL", "F"],
-    "alt_tab": ["ALT", "TAB"],
-    "win_d": ["WIN", "D"],
-    "show_desktop": ["WIN", "D"],
-    "show_windows": ["WIN", "TAB"],
-    "screenshot": ["WIN", "SHIFT", "S"],
-    "task_manager": ["CTRL", "SHIFT", "ESC"],
-    "close_window": ["ALT", "F4"],
-    "switch_ime": ["CTRL", "SPACE"],
-    "win_space": ["WIN", "SPACE"],
-    "vol_up": ["VOL_UP"],
-    "vol_down": ["VOL_DOWN"],
-    "vol_mute": ["VOL_MUTE"],
-}
 
 
 def run_system_action(action: str) -> dict:
@@ -516,12 +403,14 @@ def set_clipboard_text(text: str) -> bool:
                         return False
                     ptr = kernel32.GlobalLock(hmem)
                     if not ptr:
+                        kernel32.GlobalFree(hmem)
                         return False
                     try:
                         ctypes.memmove(ptr, data, len(data))
                     finally:
                         kernel32.GlobalUnlock(hmem)
                     if not user32.SetClipboardData(CF_UNICODETEXT, hmem):
+                        kernel32.GlobalFree(hmem)
                         return False
                     return True
                 finally:

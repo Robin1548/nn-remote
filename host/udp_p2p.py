@@ -1,16 +1,21 @@
-from collections import OrderedDict
+from collections import OrderedDict, deque
 import ctypes
-from ctypes import wintypes
 import hashlib
 import ipaddress
 import os
 import random
+import secrets
 import socket
 import struct
 import sys
 import threading
 import time
 from typing import Optional
+
+if sys.platform == "win32":
+    from ctypes import wintypes
+else:
+    wintypes = None  # type: ignore[assignment]
 
 import numpy as np
 import nnp_secure
@@ -55,35 +60,36 @@ IP_UNICAST_IF = 31
 SIO_UDP_CONNRESET = getattr(socket, "SIO_UDP_CONNRESET", 0x9800000C)
 
 
-class _MIB_IPFORWARDROW(ctypes.Structure):
-    _fields_ = [
-        ("dwForwardDest", wintypes.DWORD),
-        ("dwForwardMask", wintypes.DWORD),
-        ("dwForwardPolicy", wintypes.DWORD),
-        ("dwForwardNextHop", wintypes.DWORD),
-        ("dwForwardIfIndex", wintypes.DWORD),
-        ("dwForwardType", wintypes.DWORD),
-        ("dwForwardProto", wintypes.DWORD),
-        ("dwForwardAge", wintypes.DWORD),
-        ("dwForwardNextHopAS", wintypes.DWORD),
-        ("dwForwardMetric1", wintypes.DWORD),
-        ("dwForwardMetric2", wintypes.DWORD),
-        ("dwForwardMetric3", wintypes.DWORD),
-        ("dwForwardMetric4", wintypes.DWORD),
-        ("dwForwardMetric5", wintypes.DWORD),
-    ]
+if sys.platform == "win32" and wintypes is not None:
+    class _MIB_IPFORWARDROW(ctypes.Structure):
+        _fields_ = [
+            ("dwForwardDest", wintypes.DWORD),
+            ("dwForwardMask", wintypes.DWORD),
+            ("dwForwardPolicy", wintypes.DWORD),
+            ("dwForwardNextHop", wintypes.DWORD),
+            ("dwForwardIfIndex", wintypes.DWORD),
+            ("dwForwardType", wintypes.DWORD),
+            ("dwForwardProto", wintypes.DWORD),
+            ("dwForwardAge", wintypes.DWORD),
+            ("dwForwardNextHopAS", wintypes.DWORD),
+            ("dwForwardMetric1", wintypes.DWORD),
+            ("dwForwardMetric2", wintypes.DWORD),
+            ("dwForwardMetric3", wintypes.DWORD),
+            ("dwForwardMetric4", wintypes.DWORD),
+            ("dwForwardMetric5", wintypes.DWORD),
+        ]
 
 
-class _MIB_IPADDRROW(ctypes.Structure):
-    _fields_ = [
-        ("dwAddr", wintypes.DWORD),
-        ("dwIndex", wintypes.DWORD),
-        ("dwMask", wintypes.DWORD),
-        ("dwBCastAddr", wintypes.DWORD),
-        ("dwReasmSize", wintypes.DWORD),
-        ("unused1", ctypes.c_ushort),
-        ("wType", ctypes.c_ushort),
-    ]
+    class _MIB_IPADDRROW(ctypes.Structure):
+        _fields_ = [
+            ("dwAddr", wintypes.DWORD),
+            ("dwIndex", wintypes.DWORD),
+            ("dwMask", wintypes.DWORD),
+            ("dwBCastAddr", wintypes.DWORD),
+            ("dwReasmSize", wintypes.DWORD),
+            ("unused1", ctypes.c_ushort),
+            ("wType", ctypes.c_ushort),
+        ]
 
 
 def _dword_to_ip(val: int) -> str:
@@ -398,15 +404,17 @@ class UdpP2PServer:
         self._pub_port: int = 0
         self._last_stun_ok: float = 0.0
         self._stun_ev = threading.Event()
+        self._pending_stun_txids: deque[bytes] = deque(maxlen=8)
         self._stream_wake = threading.Event()
 
         self._sessions: dict[bytes, _PeerSession] = {}
         self._pending_punches: dict[bytes, _PendingPunch] = {}
         self._ctrl_dedup: OrderedDict[tuple[bytes, int], bytes] = OrderedDict()
+        self._sym_spray_active: int = 0
 
         # DC-KCP style fragment ring buffer for sub-RTT NACK selective retransmission
         self._frag_lock = threading.Lock()
-        self._frag_cache: OrderedDict[tuple[int, int], bytes] = OrderedDict()
+        self._frag_cache: OrderedDict[tuple[bool, int, int], bytes] = OrderedDict()
         self._rtx_cooldown: OrderedDict[tuple[bytes, int, int], float] = OrderedDict()
         self._nack_rx_count: int = 0
         self._nack_rtx_sent: int = 0
@@ -546,6 +554,8 @@ class UdpP2PServer:
         if sock is None or not host:
             return
         txid = os.urandom(12)
+        with self._lock:
+            self._pending_stun_txids.append(txid)
         req = struct.pack("!HHI", 0x0001, 0x0000, STUN_MAGIC_COOKIE) + txid
         try:
             sock.sendto(req, (host, port))
@@ -608,7 +618,7 @@ class UdpP2PServer:
             self._send_stun_probe()
             self._stun_ev.wait(timeout=0.42)
 
-        raw_cands = msg.get("cands") or []
+        raw_cands = (msg.get("cands") or [])[:16]
         targets: list[tuple[socket.socket, tuple]] = []
         with self._lock:
             ps = self._phys_sock
@@ -671,6 +681,10 @@ class UdpP2PServer:
         if targets:
             with self._lock:
                 self._pending_punches[sid_bytes] = _PendingPunch(sid_bytes, targets, time.monotonic() + 2.0)
+                if len(self._pending_punches) > 32:
+                    oldest_p = min(self._pending_punches.items(), key=lambda kv: kv[1].deadline)[0]
+                    if oldest_p != sid_bytes:
+                        self._pending_punches.pop(oldest_p, None)
             for _ in range(3):
                 for sock, addr in targets:
                     try:
@@ -685,13 +699,19 @@ class UdpP2PServer:
                         pass
 
         if msg.get("sym_spray") and ps is not None and spray_wan_ips:
-            target_ip, excl_ports = spray_wan_ips[0]
-            threading.Thread(
-                target=self._sym_spray_worker,
-                args=(ps, target_ip, sid_bytes, excl_ports, punch_pkt),
-                daemon=True,
-                name="NNP2-SymSpray",
-            ).start()
+            can_spray = False
+            with self._lock:
+                if self._sym_spray_active < 2:
+                    self._sym_spray_active += 1
+                    can_spray = True
+            if can_spray:
+                target_ip, excl_ports = spray_wan_ips[0]
+                threading.Thread(
+                    target=self._sym_spray_worker,
+                    args=(ps, target_ip, sid_bytes, excl_ports, punch_pkt),
+                    daemon=True,
+                    name="NNP2-SymSpray",
+                ).start()
 
         ans_cands = []
         if ipv6_port > 0:
@@ -734,6 +754,9 @@ class UdpP2PServer:
                 time.sleep(0.003)
         except Exception:
             pass
+        finally:
+            with self._lock:
+                self._sym_spray_active = max(0, self._sym_spray_active - 1)
 
     def _recv_loop(self, kind: str) -> None:
         while self._running:
@@ -758,12 +781,14 @@ class UdpP2PServer:
                 continue
 
             if len(data) >= 20 and data[:2] == b"\x01\x01":
+                rx_txid = data[8:20]
                 res = _parse_stun_binding_response(data)
                 if res is not None:
                     with self._lock:
-                        self._pub_ip, self._pub_port = res
-                        self._last_stun_ok = time.monotonic()
-                        self._stun_ev.set()
+                        if rx_txid in self._pending_stun_txids:
+                            self._pub_ip, self._pub_port = res
+                            self._last_stun_ok = time.monotonic()
+                            self._stun_ev.set()
                 continue
 
             if len(data) < 8 or data[:4] != MAGIC:
@@ -777,7 +802,7 @@ class UdpP2PServer:
 
         if ptype == PTYPE_HELLO and len(data) >= HELLO_STRUCT.size:
             _, _, flags, _, tag, ts_ns, sid = HELLO_STRUCT.unpack_from(data, 0)
-            if tag != self._auth_tag:
+            if not secrets.compare_digest(tag, self._auth_tag):
                 return
             stream_active = (flags & 0x01) != 0
             want_h264 = (flags & 0x02) != 0
@@ -801,6 +826,10 @@ class UdpP2PServer:
                         secure_required=secure_ctrl,
                     )
                     self._sessions[sid] = sess
+                    if len(self._sessions) > 32:
+                        oldest_sid = min(self._sessions.items(), key=lambda kv: kv[1].last_seen)[0]
+                        if oldest_sid != sid:
+                            self._sessions.pop(oldest_sid, None)
                     # 新会话不复用旧 sid 的 ACK 缓存，避免旧包被当成重复包只回 ACK。
                     for old_key in [k for k in self._ctrl_dedup if k[0] == sid]:
                         self._ctrl_dedup.pop(old_key, None)
@@ -850,7 +879,7 @@ class UdpP2PServer:
 
         if ptype == PTYPE_NACK and len(data) >= NACK_HDR_STRUCT.size + 2:
             _, _, nack_cnt, _, tag, sid, fseq = NACK_HDR_STRUCT.unpack_from(data, 0)
-            if tag != self._auth_tag or nack_cnt <= 0:
+            if not secrets.compare_digest(tag, self._auth_tag) or nack_cnt <= 0:
                 return
             max_cnt = min(int(nack_cnt), (len(data) - NACK_HDR_STRUCT.size) // 2, 32)
             if max_cnt <= 0:
@@ -859,6 +888,7 @@ class UdpP2PServer:
             with self._lock:
                 self._nack_rx_count += 1
                 sess = self._sessions.get(sid)
+                sess_h264 = bool(sess.want_h264) if sess is not None else True
                 if sess is not None:
                     sess.last_seen = now
             to_resend: list[bytes] = []
@@ -868,7 +898,9 @@ class UdpP2PServer:
                     last_rtx = self._rtx_cooldown.get(ckey, 0.0)
                     if (now - last_rtx) < 0.012:
                         continue
-                    cached = self._frag_cache.get((fseq, fidx))
+                    cached = self._frag_cache.get((sess_h264, fseq, fidx))
+                    if cached is None:
+                        cached = self._frag_cache.get((not sess_h264, fseq, fidx))
                     if cached is not None:
                         self._rtx_cooldown[ckey] = now
                         while len(self._rtx_cooldown) > 512:
@@ -886,16 +918,12 @@ class UdpP2PServer:
                     self._nack_rtx_sent += len(to_resend)
             return
 
-        if ptype in (PTYPE_CTRL, PTYPE_CTRL_ENC) and len(data) >= CTRL_HDR_STRUCT.size:
+        if ptype in (PTYPE_CTRL, PTYPE_CTRL_ENC) and CTRL_HDR_STRUCT.size <= len(data) <= 65536:
             _, _, need_ack, _, tag, ctrl_seq, sid = CTRL_HDR_STRUCT.unpack_from(data, 0)
-            if tag != self._auth_tag:
+            if not secrets.compare_digest(tag, self._auth_tag):
                 return
             with self._lock:
                 sess = self._sessions.get(sid)
-                if sess is not None:
-                    sess.sock = sock
-                    sess.addr = addr
-                    sess.last_seen = now
             # 正常客户端必须先 HELLO。未知 sid 若放行，攻击者无需降级已建会话，
             # 随便换一个新 sid 就能用公开的 auth tag 注入明文控制。
             if sess is None:
@@ -940,6 +968,12 @@ class UdpP2PServer:
                 if not sess.ctrl_replay.accept(ctrl_seq):
                     return
 
+                # 仅在解密校验 + 重放窗口检查全部通过后才更新会话地址，防止伪造包劫持画面流。
+                with self._lock:
+                    sess.sock = sock
+                    sess.addr = addr
+                    sess.last_seen = now
+
                 if need_ack != 0:
                     cached_resp = self._exec_control_json(raw_json)
                     with self._lock:
@@ -959,7 +993,7 @@ class UdpP2PServer:
 
         if ptype == PTYPE_PLI and len(data) >= PLI_BYE_STRUCT.size:
             _, _, _, _, tag, sid = PLI_BYE_STRUCT.unpack_from(data, 0)
-            if tag != self._auth_tag:
+            if not secrets.compare_digest(tag, self._auth_tag):
                 return
             with self._lock:
                 self._pli_rx_count += 1
@@ -977,7 +1011,7 @@ class UdpP2PServer:
 
         if ptype == PTYPE_BYE and len(data) >= PLI_BYE_STRUCT.size:
             _, _, _, _, tag, sid = PLI_BYE_STRUCT.unpack_from(data, 0)
-            if tag != self._auth_tag:
+            if not secrets.compare_digest(tag, self._auth_tag):
                 return
             with self._lock:
                 self._pending_punches.pop(sid, None)
@@ -987,6 +1021,8 @@ class UdpP2PServer:
         import json
         try:
             msg = json.loads(raw_json.decode("utf-8"))
+            if not isinstance(msg, dict):
+                return b'{"ok":false,"error":"control message must be a JSON object"}'
             resp = webrtc_stream.rtc_manager.dispatch_control(msg)
             if resp is None:
                 return b'{"ok":true}'
@@ -1079,6 +1115,8 @@ class UdpP2PServer:
 
             pkt_len = len(pkt)
             frag_cnt = max(1, (pkt_len + FRAG_PAYLOAD - 1) // FRAG_PAYLOAD)
+            if frag_cnt > 65535:
+                continue
 
             now2 = time.monotonic()
             with self._lock:
@@ -1135,7 +1173,7 @@ class UdpP2PServer:
                 )
                 if flags != webrtc_stream.FLAG_UNCHANGED:
                     with self._frag_lock:
-                        self._frag_cache[(seq & 0xFFFFFFFF, frag_idx)] = datagram
+                        self._frag_cache[(use_h264, seq & 0xFFFFFFFF, frag_idx)] = datagram
                         while len(self._frag_cache) > 1024:
                             self._frag_cache.popitem(last=False)
 
