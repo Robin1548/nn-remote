@@ -84,6 +84,41 @@ DXGI 桌面复制 ─► BGRA 帧 ─► NVENC h264（超低延迟，p3，空间
 - 主机端 `win_input.py` 调用 `SendInput` 注入。按键名映射到 VK 码见 `resolve_vk`，手机端发送的是 Android `KeyEvent` 键码或键名。
 - 电脑上输入框获得焦点时，`win_ime_watch.py` 发出事件，手机端会自动弹出输入法。
 
+### 控制消息
+
+控制消息是 JSON 对象，用 `t` 字段区分类型。NNP2 `CTRL` / `CTRL_ENC`、`/ws/control` WebSocket 和中继转发的控制消息格式相同，主机端统一由 `webrtc_stream.py::dispatch_control` 处理。
+
+| `t` | 字段 | 说明 |
+|---|---|---|
+| `key` | `k`、`ev`、`mods` | 按键。`k` 的格式见下文；`ev` 取 `down` / `up` / `tap`（默认 `tap`）；`mods` 是可选的修饰键名数组，如 `["CTRL","SHIFT"]` |
+| `text` | `s` | 输入一段 Unicode 文本（用 `SendInput` 的 Unicode 方式，不经过键码） |
+| `mouse_abs` | `nx`、`ny`、`ev`、`btn` | 归一化坐标 0–1；`ev` 如 `move_abs` / `click_abs` / `down_abs` / `up_abs` |
+| `mouse_rel` | `dx`、`dy` | 相对位移（像素） |
+| `mouse_btn` | `ev`、`btn` | `btn` 取 `left` / `right` / `middle` |
+| `wheel` | `dx`、`dy` | 滚轮 |
+| `shortcut` | `a` | 系统快捷操作，如 `copy`，见 `win_input.py::SHORTCUTS` |
+
+#### `key` 消息的键码约定（新增客户端必读）
+
+主机端按 **JSON 值的类型** 判断 `k` 是哪种键码，规则在 `win_input.py::resolve_vk`：
+
+| `k` 的写法 | 含义 | 例子 |
+|---|---|---|
+| **整数** | **Android `KeyEvent` 键码**，经 `ANDROID_KEYCODE_TO_VK` 转成 Windows VK | `66` → Enter（0x0D），`29` → A（0x41） |
+| 纯数字字符串 | 同上，按 Android 键码处理 | `"66"` → Enter |
+| `"0x"` 开头的十六进制字符串 | **Windows 虚拟键值**，直接使用 | `"0x42"` → B，`"0x0D"` → Enter |
+| 键名（不区分大小写，可带 `VK_` 前缀） | 查键名表 | `"ENTER"`、`"vk_return"`、`"F5"`、`"NUMLOCK"` |
+| 单个字母或数字 | 对应字母键或数字键 | `"a"` → A，`"5"` → 5 |
+
+不同客户端应该这样发：
+
+- **安卓端**：发整数 Android 键码，没有键码时发键名。
+- **网页端、开鸿端，以及其它不是 Android 的客户端**：发 `"0x.."` 字符串或键名，**不要发整数 VK**。整数会被当作 Android 键码，例如 VK_B（0x42 = 66）会变成 Enter。
+- **符号**（`!`、`@` 等）：用 `text` 消息发送，或者发对应的键再在 `mods` 里带 `SHIFT`。不要把符号放在 `k` 里，单个符号字符会按字符编码当作 VK 解析，例如 `"!"`（0x21）会变成 PageUp。
+- Android 映射表里没有的整数，目前会原样当作 VK 使用，这是旧行为，新代码不要依赖它。
+
+开鸿端作为**被控端**接收这些消息时，也必须按上面的规则解析，才能和安卓、网页、开鸿各控制端兼容。
+
 ## 备用引擎（Sunshine）
 
 安卓端内置 Moonlight 协议栈（`com.limelight.*`）。在设置里选「局域网硬件流」时，改为连接电脑上的 [Sunshine](https://github.com/LizardByte/Sunshine)，此时原生引擎仍保持一条低码率连接，用来传控制消息和输入法事件。
