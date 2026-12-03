@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <string_view>
@@ -31,6 +32,7 @@ int FromVk(int vk)
         case 0xa3: return XK_Control_R;
         case 0x12: case 0xa4: return XK_Alt_L;
         case 0xa5: return XK_Alt_R;
+        case 0x13: return XK_Pause;
         case 0x14: return XK_Caps_Lock;
         case 0x1b: return XK_Escape;
         case 0x20: return XK_space;
@@ -42,15 +44,28 @@ int FromVk(int vk)
         case 0x26: return XK_Up;
         case 0x27: return XK_Right;
         case 0x28: return XK_Down;
+        case 0x2c: return XK_Print;
         case 0x2d: return XK_Insert;
         case 0x2e: return XK_Delete;
         case 0x5b: return XK_Super_L;
         case 0x5c: return XK_Super_R;
+        case 0x5d: return XK_Menu;
         case 0x6a: return XK_KP_Multiply;
         case 0x6b: return XK_KP_Add;
+        case 0x6c: return XK_KP_Separator;
         case 0x6d: return XK_KP_Subtract;
         case 0x6e: return XK_KP_Decimal;
         case 0x6f: return XK_KP_Divide;
+        case 0x90: return XK_Num_Lock;
+        case 0x91: return XK_Scroll_Lock;
+        case 0x92: return XK_KP_Equal;
+        // XFree86 audio keysyms are not declared in LibVNC's rfb/keysym.h.
+        case 0xad: return 0x1008ff12;  // AudioMute
+        case 0xae: return 0x1008ff11;  // AudioLowerVolume
+        case 0xaf: return 0x1008ff13;  // AudioRaiseVolume
+        case 0xb0: return 0x1008ff17;  // AudioNext
+        case 0xb1: return 0x1008ff16;  // AudioPrev
+        case 0xb3: return 0x1008ff14;  // AudioPlay
         case 0xba: return XK_semicolon;
         case 0xbb: return XK_equal;
         case 0xbc: return XK_comma;
@@ -66,16 +81,98 @@ int FromVk(int vk)
     }
 }
 
+int FromAndroid(int code)
+{
+    // Match host/win_input.py's Android keyboard mapping, keeping left/right modifiers distinct for VNC.
+    if (code >= 7 && code <= 16) return FromVk(0x30 + code - 7);         // 0..9
+    if (code >= 29 && code <= 54) return FromVk(0x41 + code - 29);       // A..Z
+    if (code >= 131 && code <= 142) return FromVk(0x70 + code - 131);   // F1..F12
+    if (code >= 144 && code <= 153) return FromVk(0x60 + code - 144);   // Numpad 0..9
+    switch (code) {
+        case 4: case 111: return FromVk(0x1b);  // Back / Escape
+        case 19: return FromVk(0x26);  // D-pad up
+        case 20: return FromVk(0x28);
+        case 21: return FromVk(0x25);
+        case 22: return FromVk(0x27);
+        case 24: return FromVk(0xaf);  // Volume up/down
+        case 25: return FromVk(0xae);
+        case 55: return FromVk(0xbc);  // Comma
+        case 56: return FromVk(0xbe);  // Period
+        case 57: return FromVk(0xa4);  // Alt left/right
+        case 58: return FromVk(0xa5);
+        case 59: return FromVk(0xa0);  // Shift left/right
+        case 60: return FromVk(0xa1);
+        case 61: return FromVk(0x09);  // Tab
+        case 62: return FromVk(0x20);  // Space
+        case 66: case 160: return FromVk(0x0d);  // Enter / Numpad Enter
+        case 67: return FromVk(0x08);  // Backspace (KEYCODE_DEL)
+        case 68: return FromVk(0xc0);  // Grave
+        case 69: return FromVk(0xbd);  // Minus
+        case 70: return FromVk(0xbb);  // Equals
+        case 71: return FromVk(0xdb);  // Left bracket
+        case 72: return FromVk(0xdd);  // Right bracket
+        case 73: return FromVk(0xdc);  // Backslash
+        case 74: return FromVk(0xba);  // Semicolon
+        case 75: return FromVk(0xde);  // Apostrophe
+        case 76: return FromVk(0xbf);  // Slash
+        case 82: return FromVk(0x5d);  // Menu
+        case 92: return FromVk(0x21);  // Page Up/Down
+        case 93: return FromVk(0x22);
+        case 112: return FromVk(0x2e); // Forward delete
+        case 113: return FromVk(0xa2); // Control left/right
+        case 114: return FromVk(0xa3);
+        case 115: return FromVk(0x14); // Caps lock
+        case 116: return FromVk(0x91); // Scroll lock
+        case 117: return FromVk(0x5b); // Meta left/right
+        case 118: return FromVk(0x5c);
+        case 120: return FromVk(0x2c); // Print screen
+        case 121: return FromVk(0x13); // Pause
+        case 122: return FromVk(0x24); // Home
+        case 123: return FromVk(0x23); // End
+        case 124: return FromVk(0x2d); // Insert
+        case 143: return FromVk(0x90); // Num lock
+        case 154: return FromVk(0x6f); // Numpad operators
+        case 155: return FromVk(0x6a);
+        case 156: return FromVk(0x6d);
+        case 157: return FromVk(0x6b);
+        case 158: return FromVk(0x6e);
+        case 159: return FromVk(0x6c);
+        case 161: return FromVk(0x92);
+        default: return -1;  // An unknown Android key must not emit an unrelated Windows key.
+    }
+}
+
+int ParseCode(std::string_view text, int base)
+{
+    int code = -1;
+    const auto end = text.data() + text.size();
+    const auto result = std::from_chars(text.data(), end, code, base);
+    return result.ec == std::errc{} && result.ptr == end && code >= 0 && code <= 0xff ? code : -1;
+}
+
 int Translate(const Json &key)
 {
-    if (key.is_number_integer()) return key >= 0 && key <= 255 ? FromVk(key.get<int>()) : -1;
+    // JSON integers (or decimal strings) are Android KeyEvents; only hex strings carry raw VK values.
+    if (key.is_number_integer()) {
+        const auto code = key.get<double>();  // Range-check before narrowing either signed or unsigned JSON integers.
+        return code >= 0 && code <= 0xff ? FromAndroid(static_cast<int>(code)) : -1;
+    }
     if (!key.is_string()) return -1;
     auto s = key.get<std::string>();
-    if (s.empty() || s.size() > 24) return -1;
+    constexpr auto whitespace = " \t\r\n\v\f";
+    const auto first = s.find_first_not_of(whitespace);
+    if (first == std::string::npos) return -1;
+    s = s.substr(first, s.find_last_not_of(whitespace) - first + 1);
+    if (s.size() > 24) return -1;
     for (char &c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    if (s.compare(0, 3, "VK_") == 0) s.erase(0, 3);
+    if (s.empty()) return -1;
     if (s.size() == 1) return FromVk(s[0]);
-    if (s[0] == 'F' && s.size() <= 3 && s.find_first_not_of("0123456789", 1) == std::string::npos) {
-        int f = std::stoi(s.substr(1));
+    const std::string_view code = s;
+    if (s.compare(0, 2, "0X") == 0) return FromVk(ParseCode(code.substr(2), 16));
+    if (s[0] >= '0' && s[0] <= '9') return FromAndroid(ParseCode(code, 10));
+    if (s[0] == 'F' && s.size() <= 3) {
+        int f = ParseCode(code.substr(1), 10);
         return f >= 1 && f <= 12 ? FromVk(0x6f + f) : -1;
     }
     if (s.size() == 7 && s.compare(0, 6, "NUMPAD") == 0 && s[6] >= '0' && s[6] <= '9') {
@@ -89,7 +186,14 @@ int Translate(const Json &key)
         {"UP", 0x26}, {"RIGHT", 0x27}, {"DOWN", 0x28}, {"ARROWLEFT", 0x25}, {"ARROWUP", 0x26},
         {"ARROWRIGHT", 0x27}, {"ARROWDOWN", 0x28}, {"INSERT", 0x2d}, {"INS", 0x2d}, {"DEL", 0x2e},
         {"DELETE", 0x2e}, {"WIN", 0x5b}, {"META", 0x5b}, {"LSHIFT", 0xa0}, {"RSHIFT", 0xa1},
-        {"LCTRL", 0xa2}, {"RCTRL", 0xa3}, {"LALT", 0xa4}, {"RALT", 0xa5}
+        {"LCTRL", 0xa2}, {"RCTRL", 0xa3}, {"LALT", 0xa4}, {"RALT", 0xa5},
+        {"MENU", 0x12}, {"PAUSE", 0x13}, {"BREAK", 0x13}, {"CAPS", 0x14}, {"PRINTSCREEN", 0x2c},
+        {"PRTSC", 0x2c}, {"SNAPSHOT", 0x2c}, {"SYSRQ", 0x2c}, {"LWIN", 0x5b}, {"RWIN", 0x5c}, {"APPS", 0x5d},
+        {"NUMLOCK", 0x90}, {"NUM_LOCK", 0x90}, {"SCROLLLOCK", 0x91}, {"SCROLL_LOCK", 0x91},
+        {"VOL_MUTE", 0xad}, {"MUTE", 0xad}, {"VOL_DOWN", 0xae}, {"VOLUME_DOWN", 0xae},
+        {"VOL_UP", 0xaf}, {"VOLUME_UP", 0xaf}, {"MEDIA_NEXT", 0xb0}, {"MEDIA_PREV", 0xb1}, {"MEDIA_PLAY", 0xb3},
+        {"SEMICOLON", 0xba}, {"EQUALS", 0xbb}, {"COMMA", 0xbc}, {"MINUS", 0xbd}, {"PERIOD", 0xbe},
+        {"SLASH", 0xbf}, {"GRAVE", 0xc0}, {"LBRACKET", 0xdb}, {"BACKSLASH", 0xdc}, {"RBRACKET", 0xdd}, {"QUOTE", 0xde}
     };
     auto it = codes.find(s);
     return it != codes.end() ? FromVk(it->second) : -1;

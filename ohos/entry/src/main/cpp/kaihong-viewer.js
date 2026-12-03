@@ -31,6 +31,12 @@
     return namedKeys[code] || 0;
   }
 
+  function wireKey(code) {
+    const vk = virtualKey(code);
+    // Raw Windows VKs go on the wire as hex strings; integers are Android KeyEvents.
+    return vk ? '0x' + vk.toString(16) : '';
+  }
+
   function send(message, move = false) {
     const ws = session?.control;
     if (ws?.readyState !== WebSocket.OPEN || (move && ws.bufferedAmount > 2048)) return false;
@@ -189,17 +195,17 @@
     send({ t: 'wheel', dx: Math.round(e.deltaX), dy: Math.round(-e.deltaY) });
   }, { passive: false });
   canvas.addEventListener('keydown', (e) => {
-    const vk = virtualKey(e.code);
-    if (!canSendInput() || e.isComposing || !vk) return;
+    const k = wireKey(e.code);
+    if (!canSendInput() || e.isComposing || !k) return;
     if (e.code === 'Tab' && e.shiftKey) { releaseInput(); return; }
     e.preventDefault();
-    if (send({ t: 'key', k: vk, ev: 'down' })) keys.add(vk);
+    if (send({ t: 'key', k, ev: 'down' })) keys.add(k);
   });
   canvas.addEventListener('keyup', (e) => {
-    const vk = virtualKey(e.code);
-    if (!keys.delete(vk)) return;
+    const k = wireKey(e.code);
+    if (!keys.delete(k)) return;
     e.preventDefault();
-    send({ t: 'key', k: vk, ev: 'up' });
+    send({ t: 'key', k, ev: 'up' });
   });
   canvas.addEventListener('blur', releaseInput);
   window.addEventListener('blur', releaseInput);

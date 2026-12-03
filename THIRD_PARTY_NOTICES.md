@@ -10,6 +10,9 @@ nn 远程整体以 GPL-3.0 发布。以下第三方组件按各自协议使用�
 | [moonlight-common-c](https://github.com/moonlight-stream/moonlight-common-c)（`libmoonlight-core.so`） | `android/app/src/main/jniLibs/*/` | GPL-3.0 | 预编译的原生库，源码见上游仓库 |
 | [EasyTier](https://github.com/EasyTier/EasyTier)（`libeasytier_node.so`） | `android/app/src/main/jniLibs/*/` | LGPL-3.0 | 预编译的 easytier-core，作为独立进程运行，用于可选的组网兜底 |
 | [Lucide](https://lucide.dev) 图标 | `android/app/src/main/res/drawable/` | ISC | 已转换为 Android VectorDrawable，逐个列表见 [docs/ASSETS.md](docs/ASSETS.md) |
+| [LibVNCClient](https://github.com/LibVNC/libvncserver/tree/8c71f093189b3eba77529240140bcb72eb1481ed) | 开鸿 HAP（`libnn_decoder.so`） | GPL-2.0-or-later | 固定提交 `8c71f093189b3eba77529240140bcb72eb1481ed`，连接本机 VNC；[许可证](https://github.com/LibVNC/libvncserver/blob/8c71f093189b3eba77529240140bcb72eb1481ed/COPYING) |
+| [cpp-httplib](https://github.com/yhirose/cpp-httplib/tree/v0.69.0) | 开鸿 HAP（`libnn_decoder.so`） | MIT | 固定版本 `v0.69.0`，提供 HTTP 和 WebSocket；[许可证](https://github.com/yhirose/cpp-httplib/blob/v0.69.0/LICENSE) |
+| [nlohmann/json](https://github.com/nlohmann/json/tree/v3.12.0) | 开鸿 HAP（`libnn_decoder.so`） | MIT | 固定版本 `v3.12.0`，解析控制消息；[许可证](https://github.com/nlohmann/json/blob/v3.12.0/LICENSE.MIT) |
 
 ## 依赖（构建或运行时下载）
 

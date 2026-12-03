@@ -79,7 +79,7 @@ test('desktop input requires both a decoded NNF2 frame and host keyboard authori
   v.screen.event('keydown', { code: 'Digit1' });
   v.screen.event('keyup', { code: 'Digit1' });
   assert.deepEqual(v.control.sent, [
-    { t: 'key', k: 49, ev: 'down' }, { t: 'key', k: 49, ev: 'up' },
+    { t: 'key', k: '0x31', ev: 'down' }, { t: 'key', k: '0x31', ev: 'up' },
   ]);
 });
 
@@ -94,8 +94,8 @@ test('blur releases dragged buttons and held physical keys even when moves are q
   v.window.event('blur');
   assert.deepEqual(v.control.sent, [
     { t: 'mouse_abs', ev: 'down_abs', btn: 'left', nx: 0.5, ny: 0.5 },
-    { t: 'key', k: 160, ev: 'down' },
+    { t: 'key', k: '0xa0', ev: 'down' },
     { t: 'mouse_abs', ev: 'up_abs', btn: 'left', nx: 0.75, ny: 0.5 },
-    { t: 'key', k: 160, ev: 'up' },
+    { t: 'key', k: '0xa0', ev: 'up' },
   ]);
 });

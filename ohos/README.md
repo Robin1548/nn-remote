@@ -45,6 +45,15 @@ node --test ohos/tests/client.test.mjs ohos/tests/share-viewer.test.mjs  # Node.
 python -m unittest discover -s tests
 ```
 
+完成 HAP 构建后，可在电脑上运行原生键码回归测试。测试复用 HAP 构建下载的头文件，把键鼠事件发送给模拟的 VNC 接收端。若使用其它构建配置，将 `$deps` 改为对应 ABI 的 `_deps` 目录。
+
+```powershell
+$deps = (Resolve-Path ohos/entry/.cxx/default/default/debug/x86_64/_deps).Path
+cmake -S ohos/tests -B ohos/build/share-input-tests "-DNN_SHARE_DEPS_DIR=$deps"
+cmake --build ohos/build/share-input-tests --config Release
+ctest --test-dir ohos/build/share-input-tests -C Release --output-on-failure
+```
+
 开鸿开始共享后，把「复制 Windows 链接」得到的链接放在 Windows 剪贴板。在仓库根目录用 PowerShell 7 跑实机重连验收：
 
 ```powershell

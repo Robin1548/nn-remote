@@ -1,0 +1,16 @@
+cmake_minimum_required(VERSION 3.16)
+project(nn_share_input_test LANGUAGES CXX)
+
+enable_testing()
+set(NN_SHARE_DEPS_DIR "" CACHE PATH "Pinned dependency directory (_deps) from the OpenHarmony HAP build")
+set(json_headers "${NN_SHARE_DEPS_DIR}/json_headers-src/single_include")
+set(vnc_headers "${NN_SHARE_DEPS_DIR}/libvnc-src/include")
+if(NOT EXISTS "${json_headers}/nlohmann/json.hpp" OR NOT EXISTS "${vnc_headers}/rfb/keysym.h")
+    message(FATAL_ERROR "Set NN_SHARE_DEPS_DIR to the _deps directory from a native HAP build")
+endif()
+
+set(share_cpp "${CMAKE_CURRENT_LIST_DIR}/../entry/src/main/cpp")
+add_executable(share_input_test share-input.test.cpp "${share_cpp}/share_input.cpp")
+target_compile_features(share_input_test PRIVATE cxx_std_17)
+target_include_directories(share_input_test PRIVATE "${json_headers}" "${vnc_headers}")
+add_test(NAME share_input_wire_keys COMMAND share_input_test)
