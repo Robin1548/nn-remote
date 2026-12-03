@@ -8,11 +8,26 @@ $repo = Split-Path -Parent $PSScriptRoot
 $hostDir = Join-Path $repo 'host'
 $venv = Join-Path $repo '.venv'
 
-if (-not (Test-Path (Join-Path $venv 'Scripts\python.exe'))) {
+$venvPython = Join-Path $venv 'Scripts\python.exe'
+$depsReady = Join-Path $venv '.nn-host-deps-ready'
+$requirements = Join-Path $hostDir 'requirements.txt'
+
+if (-not (Test-Path $venvPython -PathType Leaf)) {
+    if (Test-Path $depsReady) { Remove-Item -LiteralPath $depsReady }
     Write-Host '[nn] 创建虚拟环境 .venv ...'
     python -m venv $venv
-    & (Join-Path $venv 'Scripts\python.exe') -m pip install --upgrade pip
-    & (Join-Path $venv 'Scripts\python.exe') -m pip install -r (Join-Path $hostDir 'requirements.txt')
+    if ($LASTEXITCODE -ne 0) { throw "创建虚拟环境失败（退出码 $LASTEXITCODE）。" }
+}
+
+$requirementsHash = (Get-FileHash -LiteralPath $requirements -Algorithm SHA256).Hash
+if (-not (Test-Path $depsReady -PathType Leaf) -or
+    ([string](Get-Content -LiteralPath $depsReady -Raw)).Trim() -ne $requirementsHash) {
+    Write-Host '[nn] 安装主机端依赖 ...'
+    & $venvPython -m pip install --upgrade pip
+    if ($LASTEXITCODE -ne 0) { throw "升级 pip 失败（退出码 $LASTEXITCODE）。重新运行脚本可重试。" }
+    & $venvPython -m pip install -r $requirements
+    if ($LASTEXITCODE -ne 0) { throw "安装主机端依赖失败（退出码 $LASTEXITCODE）。重新运行脚本可重试。" }
+    Set-Content -LiteralPath $depsReady -Value $requirementsHash -Encoding ascii
 }
 
 if ($Background) {
@@ -21,5 +36,5 @@ if ($Background) {
     Write-Host '[nn] 已在后台启动。浏览器打开 http://127.0.0.1:48080/pair 查看配对码。'
 } else {
     Push-Location $hostDir
-    try { & (Join-Path $venv 'Scripts\python.exe') server.py } finally { Pop-Location }
+    try { & $venvPython server.py } finally { Pop-Location }
 }
