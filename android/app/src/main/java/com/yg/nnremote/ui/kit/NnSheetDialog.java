@@ -20,6 +20,9 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.annotation.DrawableRes;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 
 import com.yg.nnremote.R;
 
@@ -176,8 +179,17 @@ public final class NnSheetDialog {
         final Dialog dlg = createSheetDialog(ctx, dark, false);
         LinearLayout card = buildCardShell(ctx, dark, title, null);
 
-        ScrollView sv = new ScrollView(ctx);
-        sv.setVerticalScrollBarEnabled(false);
+        // 限制正文 ScrollView 最大高度（屏幕高度 50%），防止横屏串流时把底部按钮顶出可视区
+        final int maxBodyH = Math.max(Ui.dp(ctx, 120),
+                Math.round(ctx.getResources().getDisplayMetrics().heightPixels * 0.50f));
+        ScrollView sv = new ScrollView(ctx) {
+            @Override
+            protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                int cappedH = MeasureSpec.makeMeasureSpec(maxBodyH, MeasureSpec.AT_MOST);
+                super.onMeasure(widthMeasureSpec, cappedH);
+            }
+        };
+        sv.setVerticalScrollBarEnabled(true);
         LinearLayout.LayoutParams svlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         svlp.topMargin = Ui.dp(ctx, 12);
@@ -190,7 +202,7 @@ public final class NnSheetDialog {
         TextView btnOk = makeButton(ctx, buttonText, dark, true, false);
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(ctx, 46));
-        blp.topMargin = Ui.dp(ctx, 18);
+        blp.topMargin = Ui.dp(ctx, 16);
         btnOk.setLayoutParams(blp);
         btnOk.setOnClickListener(v -> dlg.dismiss());
         card.addView(btnOk);
@@ -353,8 +365,9 @@ public final class NnSheetDialog {
         sheet.setOrientation(LinearLayout.VERTICAL);
         int bg = dark ? Ui.DARK_SURFACE : Ui.LIGHT_CARD;
         int stroke = dark ? Ui.DARK_LINE_STRONG : Ui.LIGHT_LINE;
-        sheet.setBackground(Ui.topRoundStroke(bg, stroke, Math.max(1, Ui.dp(ctx, 0.75f)), Ui.dpf(ctx, 22)));
-        sheet.setPadding(Ui.dp(ctx, 20), Ui.dp(ctx, 10), Ui.dp(ctx, 20), Ui.dp(ctx, 22));
+        // 悬浮圆角卡片抽屉：四边完整 20dp 圆角 + 发丝描边，无贴边割裂线
+        sheet.setBackground(Ui.roundStroke(bg, stroke, Math.max(1, Ui.dp(ctx, 0.75f)), Ui.dpf(ctx, 20)));
+        sheet.setPadding(Ui.dp(ctx, 20), Ui.dp(ctx, 10), Ui.dp(ctx, 20), Ui.dp(ctx, 18));
 
         // 顶部柔和握把
         View handle = new View(ctx);
@@ -408,10 +421,19 @@ public final class NnSheetDialog {
         Context ctx = content.getContext();
         FrameLayout wrapper = new FrameLayout(ctx);
         if (bottom) {
+            int side = Ui.dp(ctx, 10);
+            int maxW = Math.min(Ui.dp(ctx, 460),
+                    ctx.getResources().getDisplayMetrics().widthPixels - side * 2);
             FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.gravity = Gravity.BOTTOM;
+                    maxW, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            lp.setMargins(side, side, side, side);
             wrapper.addView(content, lp);
+            // 动态追加全面屏底部导航条 / 手势条 Inset，避免遮挡按钮
+            ViewCompat.setOnApplyWindowInsetsListener(wrapper, (v, insets) -> {
+                Insets nav = insets.getInsets(WindowInsetsCompat.Type.navigationBars());
+                v.setPadding(0, 0, 0, Math.max(0, nav.bottom));
+                return insets;
+            });
         } else {
             int maxW = Math.min(Ui.dp(ctx, 380), ctx.getResources().getDisplayMetrics().widthPixels - Ui.dp(ctx, 40));
             FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
@@ -420,6 +442,9 @@ public final class NnSheetDialog {
             wrapper.addView(content, lp);
         }
         dlg.setContentView(wrapper);
+        if (bottom) {
+            ViewCompat.requestApplyInsets(wrapper);
+        }
         Window w = dlg.getWindow();
         if (w != null) {
             w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);

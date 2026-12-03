@@ -1642,10 +1642,9 @@ public class UdpP2PClient {
         int msgType = bb.getShort(0) & 0xFFFF;
         int cookie = bb.getInt(4);
         if (msgType != 0x0101 || cookie != STUN_MAGIC_COOKIE) return null;
-        if (expectedTxId != null && expectedTxId.length == 12) {
-            for (int i = 0; i < 12; i++) {
-                if (data[8 + i] != expectedTxId[i]) return null;
-            }
+        if (expectedTxId == null || expectedTxId.length != 12) return null;
+        for (int i = 0; i < 12; i++) {
+            if (data[8 + i] != expectedTxId[i]) return null;
         }
 
         String fallbackIp = null;

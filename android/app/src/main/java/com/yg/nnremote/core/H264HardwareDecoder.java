@@ -484,6 +484,9 @@ public class H264HardwareDecoder {
         codecRwLock.writeLock().lock();
         try {
             releaseCodecLocked();
+            synchronized (surfaceLock) {
+                if (outputSurface != surface) return false;
+            }
             if (surface == null || !surface.isValid() || w < 64 || h < 64) return false;
             MediaCodec mc = null;
             try {

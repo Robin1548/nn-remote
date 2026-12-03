@@ -254,15 +254,15 @@
 
                     <TextView
                         android:id="@+id/btnDetailBack"
-                        android:layout_width="36dp"
-                        android:layout_height="36dp"
+                        android:layout_width="44dp"
+                        android:layout_height="44dp"
                         android:clickable="true"
                         android:focusable="true"
                         android:gravity="center"
                         android:text="‹"
                         android:textColor="@color/nn_text_primary"
                         android:textSize="26sp"
-    android:background="?attr/selectableItemBackground"/>
+                        android:background="?attr/selectableItemBackgroundBorderless"/>
 
                     <LinearLayout
                         android:layout_width="wrap_content"
@@ -321,11 +321,11 @@
 
                     <FrameLayout
                         android:id="@+id/btnDetailMoreMenu"
-                        android:layout_width="36dp"
-                        android:layout_height="36dp"
+                        android:layout_width="44dp"
+                        android:layout_height="44dp"
                         android:clickable="true"
                         android:focusable="true"
-    android:background="?attr/selectableItemBackground">
+                        android:background="?attr/selectableItemBackgroundBorderless">
 
                         <ImageView
                             android:layout_width="20dp"
@@ -710,15 +710,15 @@
 
                 <TextView
                     android:id="@+id/btnMoreBack"
-                    android:layout_width="36dp"
-                    android:layout_height="36dp"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
                     android:clickable="true"
                     android:focusable="true"
                     android:gravity="center"
                     android:text="‹"
                     android:textColor="@color/nn_text_primary"
                     android:textSize="26sp"
-    android:background="?attr/selectableItemBackground"/>
+                    android:background="?attr/selectableItemBackgroundBorderless"/>
 
                 <TextView
                     android:layout_width="0dp"
@@ -815,15 +815,15 @@
 
                 <TextView
                     android:id="@+id/btnTermBack"
-                    android:layout_width="36dp"
-                    android:layout_height="36dp"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
                     android:clickable="true"
                     android:focusable="true"
                     android:gravity="center"
                     android:text="‹"
                     android:textColor="@color/nn_text_primary"
                     android:textSize="26sp"
-    android:background="?attr/selectableItemBackground"/>
+                    android:background="?attr/selectableItemBackgroundBorderless"/>
 
                 <TextView
                     android:layout_width="0dp"
@@ -936,15 +936,15 @@
 
                 <TextView
                     android:id="@+id/btnFilesBack"
-                    android:layout_width="36dp"
-                    android:layout_height="36dp"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
                     android:clickable="true"
                     android:focusable="true"
                     android:gravity="center"
                     android:text="‹"
                     android:textColor="@color/nn_text_primary"
                     android:textSize="26sp"
-    android:background="?attr/selectableItemBackground"/>
+                    android:background="?attr/selectableItemBackgroundBorderless"/>
 
                 <TextView
                     android:layout_width="0dp"

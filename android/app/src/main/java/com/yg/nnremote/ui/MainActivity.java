@@ -746,10 +746,10 @@ public class MainActivity extends AppCompatActivity {
                 strokeCol, strokePx, Ui.dpf(this, 14)));
         Ui.applyPressScale(card);
 
-        // 1. 左侧桌面预览缩略图 + 状态点胶囊
+        // 1. 左侧桌面预览缩略图 + 状态点胶囊（92×62dp 为 360dp 窄屏释放充足信息宽度）
         FrameLayout previewBox = new FrameLayout(this);
         previewBox.setBackgroundColor(0xFFD9E2EF);
-        LinearLayout.LayoutParams pblp = new LinearLayout.LayoutParams(Ui.dp(this, 104), Ui.dp(this, 70));
+        LinearLayout.LayoutParams pblp = new LinearLayout.LayoutParams(Ui.dp(this, 92), Ui.dp(this, 62));
         applyRoundClip(previewBox, 10f);
 
         ImageView previewIv = new ImageView(this);
@@ -811,7 +811,7 @@ public class MainActivity extends AppCompatActivity {
         }
         mid.addView(titleRow);
 
-        // 徽标行：OS 徽标 + 选路与 RTT + 加密图标
+        // 徽标行：OS 徽标 + 自适应宽度选路与 RTT（防窄屏挤掉加密锁） + 加密图标
         LinearLayout badgeRow = new LinearLayout(this);
         badgeRow.setOrientation(LinearLayout.HORIZONTAL);
         badgeRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -819,7 +819,7 @@ public class MainActivity extends AppCompatActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         brlp.topMargin = Ui.dp(this, 6);
 
-        badgeRow.addView(buildOsBadgeView(dev.osType, dev.displayPlatform()));
+        badgeRow.addView(buildOsBadgeView(dev.osType, dev.displayPlatform(), true));
 
         String routeLbl = rt != null && !rt.routeLabel.isEmpty() ? rt.routeLabel : dev.lastRouteLabel;
         int rttVal = rt != null ? rt.rttMs : dev.lastRtt;
@@ -834,22 +834,25 @@ public class MainActivity extends AppCompatActivity {
             netText = "正在探测";
         }
 
+        FrameLayout routeWrap = new FrameLayout(this);
+        LinearLayout.LayoutParams rwlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        rwlp.leftMargin = Ui.dp(this, 5);
         TextView routePill = Ui.tnum(Ui.text(this, netText, 10.5f,
                 state == 2 ? getColor(R.color.nn_red_alert) : getColor(R.color.nn_text_secondary)));
         routePill.setSingleLine(true);
         routePill.setEllipsize(TextUtils.TruncateAt.END);
         routePill.setBackground(Ui.round(getColor(R.color.nn_light_input), Ui.dpf(this, 6)));
         routePill.setPadding(Ui.dp(this, 6), Ui.dp(this, 2), Ui.dp(this, 6), Ui.dp(this, 2));
-        LinearLayout.LayoutParams rplp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rplp.leftMargin = Ui.dp(this, 6);
-        badgeRow.addView(routePill, rplp);
+        routeWrap.addView(routePill, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.START | Gravity.CENTER_VERTICAL));
+        badgeRow.addView(routeWrap, rwlp);
 
         if (dev.requireSecureCtrl) {
             ImageView lockIv = new ImageView(this);
             lockIv.setImageResource(R.drawable.ic_nn_lock_14);
             lockIv.setColorFilter(getColor(R.color.nn_brand_2));
-            LinearLayout.LayoutParams lklp = new LinearLayout.LayoutParams(Ui.dp(this, 12), Ui.dp(this, 12));
+            LinearLayout.LayoutParams lklp = new LinearLayout.LayoutParams(Ui.dp(this, 13), Ui.dp(this, 13));
             lklp.leftMargin = Ui.dp(this, 5);
             badgeRow.addView(lockIv, lklp);
         }
@@ -898,7 +901,7 @@ public class MainActivity extends AppCompatActivity {
         return card;
     }
 
-    private View buildOsBadgeView(String osType, String platformName) {
+    private View buildOsBadgeView(String osType, String platformName, boolean compact) {
         String norm = NnConfig.normalizeOsType(osType, platformName);
         int bgCol;
         int fgCol;
@@ -915,7 +918,7 @@ public class MainActivity extends AppCompatActivity {
                 bgCol = getColor(R.color.nn_os_ohos_bg);
                 fgCol = getColor(R.color.nn_os_ohos_fg);
                 iconRes = R.drawable.ic_os_ohos_16;
-                label = "OpenHarmony";
+                label = compact ? "OHOS" : "OpenHarmony";
                 break;
             case "macos":
                 bgCol = getColor(R.color.nn_os_macos_bg);
@@ -1439,24 +1442,19 @@ public class MainActivity extends AppCompatActivity {
             };
         }
 
-        float d = getResources().getDisplayMetrics().density;
+        int strokePx = Math.max(1, Ui.dp(this, 0.75f));
         for (String[] item : presets) {
-            Button b = new Button(this);
-            b.setText(item[0]);
-            b.setTextSize(12f);
-            b.setAllCaps(false);
-            b.setTextColor(getColor(R.color.nn_text_primary));
-            b.setPadding(Math.round(12 * d), 0, Math.round(12 * d), 0);
-            b.setMinHeight(0);
-            b.setMinimumHeight(0);
-            GradientDrawable gd = new GradientDrawable();
-            gd.setColor(getColor(R.color.nn_light_pill));
-            gd.setCornerRadius(16 * d);
-            b.setBackground(gd);
+            TextView b = Ui.text(this, item[0], 12.5f, getColor(R.color.nn_text_primary));
+            b.setGravity(Gravity.CENTER);
+            b.setClickable(true);
+            b.setFocusable(true);
+            b.setPadding(Ui.dp(this, 14), 0, Ui.dp(this, 14), 0);
+            b.setBackground(Ui.rippleRound(0x1418181B, getColor(R.color.nn_light_card),
+                    getColor(R.color.nn_light_line), strokePx, Ui.dpf(this, 99)));
             Ui.applyPressScale(b);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT, Math.round(34 * d));
-            lp.rightMargin = Math.round(8 * d);
+                    LinearLayout.LayoutParams.WRAP_CONTENT, Ui.dp(this, 44));
+            lp.rightMargin = Ui.dp(this, 8);
             b.setLayoutParams(lp);
             b.setOnClickListener(v -> executeTermCmd(item[1]));
             termShortcutsRow.addView(b);
@@ -1783,26 +1781,21 @@ public class MainActivity extends AppCompatActivity {
 
     private void buildFileShortcuts(JSONArray shortcuts) {
         fileShortcutsRow.removeAllViews();
-        float d = getResources().getDisplayMetrics().density;
+        int strokePx = Math.max(1, Ui.dp(this, 0.75f));
         for (int i = 0; i < shortcuts.length(); i++) {
             JSONObject sc = shortcuts.optJSONObject(i);
             if (sc == null) continue;
-            Button b = new Button(this);
-            b.setText(sc.optString("name"));
-            b.setTextSize(12f);
-            b.setAllCaps(false);
-            b.setTextColor(getColor(R.color.nn_text_primary));
-            b.setPadding(Math.round(12 * d), 0, Math.round(12 * d), 0);
-            b.setMinHeight(0);
-            b.setMinimumHeight(0);
-            GradientDrawable gd = new GradientDrawable();
-            gd.setColor(0xFFFFFFFF);
-            gd.setCornerRadius(16 * d);
-            b.setBackground(gd);
+            TextView b = Ui.text(this, sc.optString("name"), 12.5f, getColor(R.color.nn_text_primary));
+            b.setGravity(Gravity.CENTER);
+            b.setClickable(true);
+            b.setFocusable(true);
+            b.setPadding(Ui.dp(this, 14), 0, Ui.dp(this, 14), 0);
+            b.setBackground(Ui.rippleRound(0x1418181B, getColor(R.color.nn_light_card),
+                    getColor(R.color.nn_light_line), strokePx, Ui.dpf(this, 99)));
             Ui.applyPressScale(b);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT, Math.round(34 * d));
-            lp.rightMargin = Math.round(8 * d);
+                    LinearLayout.LayoutParams.WRAP_CONTENT, Ui.dp(this, 44));
+            lp.rightMargin = Ui.dp(this, 8);
             b.setLayoutParams(lp);
             String targetPath = sc.optString("path");
             b.setOnClickListener(v -> loadDirectory(targetPath));

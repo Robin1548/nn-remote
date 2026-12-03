@@ -84,22 +84,23 @@
                 android:scaleType="fitCenter"
                 android:visibility="gone" />
 
-            <!-- 断线重连轻量级顶部状态胶囊（UI Moments 深炭发丝描边，自动避开右上角 HUD） -->
+            <!-- 断线重连轻量级顶部状态胶囊（UI Moments 深炭发丝描边，44dp 触控热区，防长文案溢出与避让 HUD） -->
             <LinearLayout
                 android:id="@+id/reconnectBanner"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:minHeight="44dp"
+                android:minHeight="48dp"
                 android:layout_gravity="top|center_horizontal"
+                android:layout_marginHorizontal="16dp"
                 android:layout_marginTop="56dp"
                 android:background="@drawable/bg_nn_reconnect_pill"
                 android:elevation="6dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
                 android:paddingStart="14dp"
-                android:paddingTop="4dp"
-                android:paddingEnd="8dp"
-                android:paddingBottom="4dp"
+                android:paddingTop="2dp"
+                android:paddingEnd="4dp"
+                android:paddingBottom="2dp"
                 android:visibility="gone">
 
                 <ImageView
@@ -113,7 +114,9 @@
                     android:id="@+id/reconnectBannerTv"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:layout_weight="1"
                     android:layout_marginStart="8dp"
+                    android:ellipsize="end"
                     android:fontFeatureSettings="tnum"
                     android:maxLines="1"
                     android:text="网络波动，正在重新连接..."
@@ -123,9 +126,9 @@
                 <TextView
                     android:id="@+id/btnReconnectNow"
                     android:layout_width="wrap_content"
-                    android:layout_height="36dp"
-                    android:minWidth="48dp"
-                    android:layout_marginStart="8dp"
+                    android:layout_height="44dp"
+                    android:minWidth="52dp"
+                    android:layout_marginStart="6dp"
                     android:background="@drawable/nn_ic_hj"
                     android:clickable="true"
                     android:focusable="true"
