@@ -70,6 +70,8 @@ public class NnKeyboardView extends LinearLayout {
     private boolean shiftVisual = false;
     private boolean capsLockOn = false;
     private boolean openedByAutoFocus = false;
+    private String hostOsType = "";
+    private final List<Button> winLabelButtons = new ArrayList<>();
 
     public NnKeyboardView(Context ctx) {
         this(ctx, null);
@@ -86,6 +88,31 @@ public class NnKeyboardView extends LinearLayout {
     public void init(NnConfig cfg, Callback cb) {
         this.cfg = cfg;
         this.callback = cb;
+    }
+
+    /** 适配目标主机系统：Linux 主机下将 Win 键显示为 Super，并在快捷键区提供终端高频组合键。 */
+    public void setHostOs(String osType) {
+        this.hostOsType = osType == null ? "" : osType.trim().toLowerCase(java.util.Locale.ROOT);
+        String label = "linux".equals(this.hostOsType) ? "Super" : "Win";
+        for (Button b : winLabelButtons) {
+            if (b != null) b.setText(label);
+        }
+    }
+
+    /** 生命周期切后台/销毁时安全释放修饰键并清除所有延迟按键回调，防止远程主机卡键或回调泄漏。 */
+    public void releaseForLifecycle() {
+        removeCallbacks(null);
+        releaseAllModifiers();
+    }
+
+    /** 销毁时解绑外部常驻 IME 桥，避免内存泄漏。 */
+    public void detachImeBridge() {
+        removeCallbacks(null);
+        if (invisibleIme != null) {
+            invisibleIme.setImeBridgeListener(null);
+        }
+        callback = null;
+        hostWindow = null;
     }
 
     /**
@@ -372,7 +399,11 @@ public class NnKeyboardView extends LinearLayout {
 
     private Button createStickyModButton(String m, int minW, int h) {
         if (!modStates.containsKey(m)) modStates.put(m, 0);
-        Button b = makeChip(m.substring(0, 1) + m.substring(1).toLowerCase(), 0xFF222225, Color.WHITE, minW, h);
+        String disp = ("WIN".equals(m) && "linux".equals(hostOsType))
+                ? "Super"
+                : (m.substring(0, 1) + m.substring(1).toLowerCase());
+        Button b = makeChip(disp, 0xFF222225, Color.WHITE, minW, h);
+        if ("WIN".equals(m)) winLabelButtons.add(b);
         List<Button> list = modButtons.get(m);
         if (list == null) {
             list = new ArrayList<>();
@@ -437,6 +468,24 @@ public class NnKeyboardView extends LinearLayout {
             b.setOnClickListener(v -> emitShortcut(pair[1], b));
             rowImeAssist.addView(b);
         }
+
+        // 终端/Linux 高频组合键（Ctrl+C 中断 / Ctrl+D EOF / Ctrl+L 清屏 / Ctrl+Shift+V 终端粘贴）
+        Object[][] termCombos = {
+                {"^C", KeyEvent.KEYCODE_C, "C", new String[]{"CTRL"}},
+                {"^D", KeyEvent.KEYCODE_D, "D", new String[]{"CTRL"}},
+                {"^L", KeyEvent.KEYCODE_L, "L", new String[]{"CTRL"}},
+                {"终端复制", KeyEvent.KEYCODE_C, "C", new String[]{"CTRL", "SHIFT"}},
+                {"终端粘贴", KeyEvent.KEYCODE_V, "V", new String[]{"CTRL", "SHIFT"}}
+        };
+        for (Object[] combo : termCombos) {
+            String lbl = (String) combo[0];
+            int kc = (Integer) combo[1];
+            String name = (String) combo[2];
+            String[] mods = (String[]) combo[3];
+            Button b = makeChip(lbl, 0xFF222225, Color.WHITE, lbl.length() <= 2 ? 36 : 56, 32);
+            b.setOnClickListener(v -> emitComboTap(kc, name, mods, b));
+            rowImeAssist.addView(b);
+        }
     }
 
     private void populateQuickRows() {
@@ -463,6 +512,25 @@ public class NnKeyboardView extends LinearLayout {
         for (String[] pair : macros) {
             Button b = makeChip(pair[0], 0xFF222225, Color.WHITE, 48, 34);
             b.setOnClickListener(v -> emitShortcut(pair[1], b));
+            rowMacros.addView(b);
+        }
+
+        // Linux / 开发者终端高频快捷键
+        Object[][] termQuick = {
+                {"Ctrl+C", KeyEvent.KEYCODE_C, "C", new String[]{"CTRL"}},
+                {"Ctrl+D", KeyEvent.KEYCODE_D, "D", new String[]{"CTRL"}},
+                {"Ctrl+Z", KeyEvent.KEYCODE_Z, "Z", new String[]{"CTRL"}},
+                {"Ctrl+L", KeyEvent.KEYCODE_L, "L", new String[]{"CTRL"}},
+                {"终端复制", KeyEvent.KEYCODE_C, "C", new String[]{"CTRL", "SHIFT"}},
+                {"终端粘贴", KeyEvent.KEYCODE_V, "V", new String[]{"CTRL", "SHIFT"}}
+        };
+        for (Object[] combo : termQuick) {
+            String lbl = (String) combo[0];
+            int kc = (Integer) combo[1];
+            String name = (String) combo[2];
+            String[] mods = (String[]) combo[3];
+            Button b = makeChip(lbl, 0xFF222225, Color.WHITE, 54, 34);
+            b.setOnClickListener(v -> emitComboTap(kc, name, mods, b));
             rowMacros.addView(b);
         }
 
@@ -529,6 +597,9 @@ public class NnKeyboardView extends LinearLayout {
                     double widthMul = item.optDouble("width", 1.0);
                     String style = item.optString("style", "");
                     if (disp.isEmpty()) disp = " ";
+                    if (("Win".equalsIgnoreCase(disp) || kc == 117) && "linux".equals(hostOsType)) {
+                        disp = "Super";
+                    }
 
                     Button keyBtn = new Button(getContext());
                     keyBtn.setText(disp);
@@ -600,7 +671,7 @@ public class NnKeyboardView extends LinearLayout {
             }
             return;
         }
-        if ("Win".equalsIgnoreCase(disp) || kc == 117) {
+        if ("Win".equalsIgnoreCase(disp) || "Super".equalsIgnoreCase(disp) || kc == 117 || kc == 118) {
             modStates.put("WIN", modStates.getOrDefault("WIN", 0) > 0 ? 0 : 1);
             refreshModifiers();
             haptic(btn);
@@ -693,6 +764,24 @@ public class NnKeyboardView extends LinearLayout {
         if (callback != null) callback.onSendSystemShortcut(act);
     }
 
+    /** 原子发送带显式修饰键的终端/系统组合键（如 Ctrl+C / Ctrl+Shift+V），避免卡键。 */
+    private void emitComboTap(int androidKeyCode, String fallbackName, String[] mods, View anchor) {
+        haptic(anchor);
+        final Callback cb = callback;
+        if (cb == null) return;
+        final Set<String> modSet = new HashSet<>();
+        if (mods != null) {
+            for (String m : mods) {
+                if (m != null && !m.isEmpty()) modSet.add(m);
+            }
+        }
+        cb.onSendKey(androidKeyCode, fallbackName, true, modSet);
+        postDelayed(() -> {
+            Callback cur = callback;
+            if (cur != null) cur.onSendKey(androidKeyCode, fallbackName, false, modSet);
+        }, 24L);
+    }
+
     private void emitTapKey(int androidKeyCode, String fallbackName, boolean forceShift, View anchor) {
         haptic(anchor);
         // 修饰键已在电脑端真实按住（syncModifierKeys），按键本身不再附带 mods，
@@ -701,7 +790,10 @@ public class NnKeyboardView extends LinearLayout {
         if (forceShift && !modsPhysicallyDown.contains("SHIFT")) extra.add("SHIFT");
         if (callback != null) {
             callback.onSendKey(androidKeyCode, fallbackName, true, extra);
-            postDelayed(() -> callback.onSendKey(androidKeyCode, fallbackName, false, extra), 22L);
+            postDelayed(() -> {
+                Callback cur = callback;
+                if (cur != null) cur.onSendKey(androidKeyCode, fallbackName, false, extra);
+            }, 22L);
         }
         // 单击激活（state 1）的修饰键在该键抬起之后再释放；长按锁定（state 2）保持
         postDelayed(() -> {
@@ -831,6 +923,8 @@ public class NnKeyboardView extends LinearLayout {
             case KeyEvent.KEYCODE_APOSTROPHE: return (short) 0xDE;
             case KeyEvent.KEYCODE_COMMA: return (short) 0xBC;
             case KeyEvent.KEYCODE_PERIOD: return (short) 0xBE;
+            case KeyEvent.KEYCODE_META_LEFT: return 0x5B;
+            case KeyEvent.KEYCODE_META_RIGHT: return 0x5C;
             case KeyEvent.KEYCODE_SLASH: return (short) 0xBF;
             default: return 0;
         }

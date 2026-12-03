@@ -3,6 +3,7 @@ package com.yg.nnremote.core;
 import android.content.Context;
 import android.net.Network;
 import android.os.Build;
+import android.os.Looper;
 import android.util.Log;
 
 import org.json.JSONArray;
@@ -24,6 +25,8 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -88,6 +91,14 @@ public class UdpP2PClient {
     private static final long HEARTBEAT_INTERVAL_MS = 380L;
     // 丢包后更快请求关键帧（原 600ms，配合主机端 200ms 门限）
     private static final long PLI_MIN_INTERVAL_MS = 200L;
+    // 单帧最大分片组装字节上限（8MB），防止畸形/恶意包打爆内存
+    private static final int MAX_FRAME_BYTES = 8 * 1024 * 1024;
+    // 专用后台单线程发送器：主线程调用 sendHello / requestKeyframe / stop(BYE) 时自动切后台，杜绝 NetworkOnMainThreadException
+    private static final ExecutorService UDP_BG_SENDER = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "NNP2-BgSend");
+        t.setDaemon(true);
+        return t;
+    });
 
     private static volatile String STUN_HOST = "";
 
@@ -165,19 +176,23 @@ public class UdpP2PClient {
     }
 
     private final AtomicBoolean running = new AtomicBoolean(false);
+    private final AtomicInteger sessionGen = new AtomicInteger(0);
     private final AtomicBoolean connected = new AtomicBoolean(false);
     private final AtomicBoolean streamWanted = new AtomicBoolean(true);
     private final AtomicBoolean awaitingKeyframe = new AtomicBoolean(true);
+    private final AtomicBoolean networkReprobePending = new AtomicBoolean(false);
     private final AtomicInteger ctrlSeqGen = new AtomicInteger(0);
     private final ConcurrentHashMap<Integer, CountDownLatch> pendingAcks = new ConcurrentHashMap<>();
 
+    private volatile Thread controlThread;
+    private volatile Thread nackThread;
     private byte[] authTag = new byte[8];
     private byte[] sid = new byte[8];
     private String sidHex = "";
     private String token = "";
     private volatile boolean secureControl = false;
     private volatile byte[] ctrlKey = null;
-    private String signalBaseUrl = "";
+    private volatile String signalBaseUrl = "";
     private volatile SignalingSender signalingSender;
     private volatile PacketHandler packetHandler;
     private volatile EventHandler eventHandler;
@@ -211,6 +226,7 @@ public class UdpP2PClient {
 
     private volatile String stunPubIp = null;
     private volatile int stunPubPort = 0;
+    private volatile byte[] stunTxId = null;
     private volatile CountDownLatch stunLatch;
 
     private final List<PeerCandidate> remoteCands = new ArrayList<>();
@@ -243,6 +259,29 @@ public class UdpP2PClient {
     }
 
     public boolean isPreferH264() { return preferH264; }
+
+    public boolean isSecureControlActive() { return secureControl && ctrlKey != null; }
+
+    public boolean isActiveLan() { return activeIsLan; }
+
+    /** 切网 / 重探成功后热更新信令地址，并立即触发物理 Socket 重建与重新打洞。 */
+    public void updateSignalBaseUrl(String newSignalBase) {
+        if (newSignalBase == null) return;
+        String s = newSignalBase.trim();
+        while (s.endsWith("/")) s = s.substring(0, s.length() - 1);
+        if (!s.isEmpty()) {
+            this.signalBaseUrl = s;
+        }
+    }
+
+    /** Wi-Fi/5G 切换或网络瞬断恢复时触发立即重建物理网卡绑定与重连打洞。 */
+    public void notifyNetworkChanged() {
+        if (!running.get()) return;
+        networkReprobePending.set(true);
+        awaitingKeyframe.set(true);
+        Thread ct = controlThread;
+        if (ct != null) ct.interrupt();
+    }
 
     /** 由 NativeFrameStreamEngine 在 start() 前设置；配对码带 secure=1 时开启。 */
     public void setSecureControl(boolean enabled) {
@@ -306,22 +345,70 @@ public class UdpP2PClient {
         consecutiveRehandshakeFails = 0;
         activeSock = null;
         activePeer = null;
+        networkReprobePending.set(false);
+        final int gen = sessionGen.incrementAndGet();
         running.set(true);
 
-        new Thread(this::lifecycleLoop, "NNP2-Control").start();
-        new Thread(this::nackTimerLoop, "NNP2-NackTimer").start();
+        Thread ct = new Thread(() -> lifecycleLoop(gen), "NNP2-Control-" + gen);
+        Thread nt = new Thread(() -> nackTimerLoop(gen), "NNP2-NackTimer-" + gen);
+        controlThread = ct;
+        nackThread = nt;
+        ct.start();
+        nt.start();
     }
 
     public synchronized void stop() {
+        sessionGen.incrementAndGet();
         running.set(false);
         streamWanted.set(false);
-        if (connected.get()) {
-            sendByeQuiet();
+        boolean wasConn = connected.getAndSet(false);
+
+        final DatagramSocket byeSock = activeSock;
+        final InetSocketAddress byePeer = activePeer;
+        final byte[] byePkt = (wasConn && byeSock != null && byePeer != null && !byeSock.isClosed())
+                ? buildByePacket() : null;
+
+        final List<DatagramSocket> socksToClose = detachAllSockets();
+        activePeer = null;
+        packetHandler = null;
+        eventHandler = null;
+        signalingSender = null;
+
+        Thread ct = controlThread;
+        Thread nt = nackThread;
+        controlThread = null;
+        nackThread = null;
+        if (ct != null) ct.interrupt();
+        if (nt != null) nt.interrupt();
+
+        synchronized (fragLock) {
+            lastDeliveredSeq = 0;
+            holdFrames.clear();
+            for (FragSlot s : fragSlots) s.clear();
         }
-        connected.set(false);
-        closeSockets();
+        synchronized (candLock) {
+            remoteCands.clear();
+        }
         for (CountDownLatch l : pendingAcks.values()) l.countDown();
         pendingAcks.clear();
+
+        Runnable finishClose = () -> {
+            if (byePkt != null && byeSock != null && byePeer != null && !byeSock.isClosed()) {
+                try {
+                    byeSock.send(new DatagramPacket(byePkt, byePkt.length, byePeer));
+                } catch (Exception ignored) {}
+            }
+            for (DatagramSocket s : socksToClose) {
+                if (s != null && !s.isClosed()) {
+                    try { s.close(); } catch (Exception ignored) {}
+                }
+            }
+        };
+        if (isMainThread()) {
+            UDP_BG_SENDER.execute(finishClose);
+        } else {
+            finishClose.run();
+        }
     }
 
     public boolean isConnected() {
@@ -430,15 +517,19 @@ public class UdpP2PClient {
         }
     }
 
+    private boolean isSessionAlive(int gen) {
+        return running.get() && sessionGen.get() == gen;
+    }
+
     /**
      * Sub-frame proactive NACK timer (10ms tick):
      * If the tail fragment of a frame is lost (no newer frame arrives yet to trigger gap detection),
      * send selective NACK within 12ms so even isolated single-frame bursts complete in 1 RTT!
      */
-    private void nackTimerLoop() {
-        while (running.get()) {
+    private void nackTimerLoop(int gen) {
+        while (isSessionAlive(gen)) {
             sleepQuiet(10);
-            if (!running.get() || !isConnected()) continue;
+            if (!isSessionAlive(gen) || !isConnected()) continue;
             long now = System.currentTimeMillis();
             List<byte[]> nackPackets = null;
             boolean needEmergencyPli = false;
@@ -479,15 +570,27 @@ public class UdpP2PClient {
         }
     }
 
-    private void lifecycleLoop() {
+    private void lifecycleLoop(int gen) {
         long lastAttemptMs = 0L;
         long lastHeartbeatMs = 0L;
         long lastLanProbeMs = 0L;
         long lastLossCalcMs = System.currentTimeMillis();
-        while (running.get()) {
+        while (isSessionAlive(gen)) {
             long now = System.currentTimeMillis();
+            if (networkReprobePending.getAndSet(false)) {
+                Log.i("NNP2", "Network changed -> rebuilding UDP sockets & re-punching");
+                connected.set(false);
+                healthyPongCount.set(0);
+                connectedSinceMs = 0L;
+                activePeer = null;
+                activeSock = null;
+                consecutiveRehandshakeFails = 0;
+                handshakeAttemptCount = 0;
+                initSockets(gen);
+                lastAttemptMs = 0L;
+            }
             if (wanSock == null || wanSock.isClosed()) {
-                initSockets();
+                initSockets(gen);
                 lastAttemptMs = 0L;
             }
 
@@ -530,19 +633,27 @@ public class UdpP2PClient {
                 lastAttemptMs = 0L;
             }
 
-            if (now - lastAttemptMs >= 3000L) {
+            long retryDelayMs = computeRehandshakeDelayMs(consecutiveRehandshakeFails);
+            if (lastAttemptMs == 0L || (now - lastAttemptMs) >= retryDelayMs) {
                 lastAttemptMs = now;
                 consecutiveRehandshakeFails++;
-                if (consecutiveRehandshakeFails >= 3) {
-                    consecutiveRehandshakeFails = 0;
+                if (consecutiveRehandshakeFails >= 3 && (consecutiveRehandshakeFails % 3 == 0)) {
                     activePeer = null;
                     activeSock = null;
-                    initSockets();
+                    initSockets(gen);
                 }
-                performHandshakeAttempt();
+                performHandshakeAttempt(gen);
             }
             sleepQuiet(100);
         }
+    }
+
+    private static long computeRehandshakeDelayMs(int fails) {
+        if (fails <= 0) return 0L;
+        if (fails == 1) return 1500L;
+        if (fails == 2) return 3000L;
+        if (fails == 3) return 5000L;
+        return 8000L;
     }
 
     private void probeLanCandidatesQuiet() {
@@ -564,8 +675,9 @@ public class UdpP2PClient {
         }
     }
 
-    private void initSockets() {
+    private void initSockets(int gen) {
         closeSockets();
+        if (!isSessionAlive(gen)) return;
         try {
             DatagramSocket ws = new DatagramSocket();
             ws.setReceiveBufferSize(4 * 1024 * 1024);
@@ -573,7 +685,7 @@ public class UdpP2PClient {
             ws.setSoTimeout(250);
             PhysicalNetHelper.bindDatagramToWan(ws);
             wanSock = ws;
-            startRecvThread(ws, false);
+            startRecvThread(ws, false, gen);
 
             Network wanNet = PhysicalNetHelper.getWanNetwork();
             Network lanNet = PhysicalNetHelper.getLanNetwork();
@@ -584,20 +696,37 @@ public class UdpP2PClient {
                 ls.setSoTimeout(250);
                 PhysicalNetHelper.bindDatagramToLan(ls);
                 lanSock = ls;
-                startRecvThread(ls, true);
+                startRecvThread(ls, true, gen);
             }
         } catch (Exception ignored) {}
     }
 
-    private void closeSockets() {
+    private List<DatagramSocket> detachAllSockets() {
+        List<DatagramSocket> list = new ArrayList<>();
         DatagramSocket ws = wanSock;
         DatagramSocket ls = lanSock;
+        DatagramSocket act = activeSock;
         wanSock = null;
         lanSock = null;
         activeSock = null;
-        if (ws != null) { try { ws.close(); } catch (Exception ignored) {} }
-        if (ls != null) { try { ls.close(); } catch (Exception ignored) {} }
-        closeSpraySocketsExcept(null);
+        if (ws != null) list.add(ws);
+        if (ls != null && ls != ws) list.add(ls);
+        if (act != null && act != ws && act != ls) list.add(act);
+        synchronized (spraySocks) {
+            for (DatagramSocket s : spraySocks) {
+                if (s != null && !list.contains(s)) list.add(s);
+            }
+            spraySocks.clear();
+        }
+        return list;
+    }
+
+    private void closeSockets() {
+        for (DatagramSocket s : detachAllSockets()) {
+            if (s != null && !s.isClosed()) {
+                try { s.close(); } catch (Exception ignored) {}
+            }
+        }
     }
 
     private void closeSpraySocketsExcept(DatagramSocket keep) {
@@ -614,25 +743,36 @@ public class UdpP2PClient {
         }
     }
 
-    private void startRecvThread(DatagramSocket sock, boolean isLanSock) {
-        Thread t = new Thread(() -> recvLoop(sock, isLanSock), isLanSock ? "NNP2-RecvLan" : "NNP2-RecvWan");
+    private void startRecvThread(DatagramSocket sock, boolean isLanSock, int gen) {
+        Thread t = new Thread(() -> recvLoop(sock, isLanSock, gen),
+                (isLanSock ? "NNP2-RecvLan-" : "NNP2-RecvWan-") + gen);
         t.setPriority(Thread.MAX_PRIORITY - 1);
         t.start();
     }
 
-    private void recvLoop(DatagramSocket sock, boolean isLanSock) {
+    private static boolean isSamePeer(InetSocketAddress expected, java.net.SocketAddress actual) {
+        if (expected == null || !(actual instanceof InetSocketAddress)) return false;
+        InetSocketAddress act = (InetSocketAddress) actual;
+        if (expected.getPort() != act.getPort()) return false;
+        InetAddress ea = expected.getAddress();
+        InetAddress aa = act.getAddress();
+        return ea != null && ea.equals(aa);
+    }
+
+    private void recvLoop(DatagramSocket sock, boolean isLanSock, int gen) {
         byte[] buf = new byte[4096];
         DatagramPacket dp = new DatagramPacket(buf, buf.length);
-        while (running.get() && !sock.isClosed()) {
+        while (isSessionAlive(gen) && !sock.isClosed()) {
             try {
                 dp.setData(buf, 0, buf.length);
                 sock.receive(dp);
+                if (!isSessionAlive(gen)) break;
                 int len = dp.getLength();
                 if (len < 8) continue;
 
                 if (len >= 20 && buf[0] == 0x01 && buf[1] == 0x01) {
                     int[] outPort = new int[1];
-                    String ip = parseStunResponse(buf, len, outPort);
+                    String ip = parseStunResponse(buf, len, stunTxId, outPort);
                     if (ip != null) {
                         stunPubIp = ip;
                         stunPubPort = outPort[0];
@@ -647,14 +787,21 @@ public class UdpP2PClient {
                 }
 
                 byte ptype = buf[4];
+                if (ptype == PTYPE_PONG && len >= 24) {
+                    handlePong(sock, isLanSock, (InetSocketAddress) dp.getSocketAddress(), buf, len);
+                    continue;
+                }
+
+                // 严格校验帧/FEC/ACK/事件来源地址匹配已认证的 activePeer，防止公网任意伪造包污染分片槽
+                if (!isSamePeer(activePeer, dp.getSocketAddress())) {
+                    continue;
+                }
                 if (ptype == PTYPE_FRAME_FRAG && len >= 16) {
                     lastRecvMs = System.currentTimeMillis();
                     handleFragment(buf, len);
                 } else if (ptype == PTYPE_FEC && len >= 20) {
                     lastRecvMs = System.currentTimeMillis();
                     handleFecPacket(buf, len);
-                } else if (ptype == PTYPE_PONG && len >= 24) {
-                    handlePong(sock, isLanSock, (InetSocketAddress) dp.getSocketAddress(), buf, len);
                 } else if (ptype == PTYPE_CTRL_ACK && len >= 20) {
                     lastRecvMs = System.currentTimeMillis();
                     handleCtrlAck(buf, len);
@@ -664,7 +811,7 @@ public class UdpP2PClient {
                 }
             } catch (java.net.SocketTimeoutException ignored) {
             } catch (Exception e) {
-                if (!running.get() || sock.isClosed()) break;
+                if (!isSessionAlive(gen) || sock.isClosed()) break;
             }
         }
     }
@@ -825,6 +972,10 @@ public class UdpP2PClient {
             target.lastArrivalMs = now;
 
             if (target.parts[fragIdx] == null) {
+                if (target.totalBytes + chunkLen > MAX_FRAME_BYTES) {
+                    target.clear();
+                    return;
+                }
                 byte[] copy = new byte[chunkLen];
                 System.arraycopy(buf, 16, copy, 0, chunkLen);
                 target.parts[fragIdx] = copy;
@@ -1085,9 +1236,9 @@ public class UdpP2PClient {
         }
     }
 
-    private void ensureSpraySockets(int targetCount) {
+    private void ensureSpraySockets(int targetCount, int gen) {
         synchronized (spraySocks) {
-            while (spraySocks.size() < targetCount && running.get()) {
+            while (spraySocks.size() < targetCount && isSessionAlive(gen)) {
                 try {
                     DatagramSocket es = new DatagramSocket();
                     es.setReceiveBufferSize(512 * 1024);
@@ -1095,7 +1246,7 @@ public class UdpP2PClient {
                     es.setSoTimeout(250);
                     PhysicalNetHelper.bindDatagramToWan(es);
                     spraySocks.add(es);
-                    startRecvThread(es, false);
+                    startRecvThread(es, false, gen);
                 } catch (Exception e) {
                     break;
                 }
@@ -1103,21 +1254,23 @@ public class UdpP2PClient {
         }
     }
 
-    private void performHandshakeAttempt() {
+    private void performHandshakeAttempt(int gen) {
+        if (!isSessionAlive(gen)) return;
         DatagramSocket ws = wanSock;
         if (ws == null || ws.isClosed()) return;
 
         int attempt = handshakeAttemptCount++;
         boolean symSpray = attempt >= 1;
         if (symSpray) {
-            ensureSpraySockets(20);
+            ensureSpraySockets(20, gen);
         }
 
         stunPubIp = null;
         stunPubPort = 0;
         stunLatch = new CountDownLatch(1);
-        sendStunRequest(ws);
+        stunTxId = sendStunRequest(ws);
         try { stunLatch.await(420, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) {}
+        if (!isSessionAlive(gen)) return;
 
         JSONArray myCands = buildLocalCandidates();
         JSONObject offer = new JSONObject();
@@ -1134,17 +1287,18 @@ public class UdpP2PClient {
 
         SignalingSender ss = signalingSender;
         boolean sentViaWs = ss != null && ss.sendOfferViaWs(offer);
-        if (!sentViaWs && !signalBaseUrl.isEmpty()) {
+        String sigUrl = signalBaseUrl;
+        if (!sentViaWs && sigUrl != null && !sigUrl.isEmpty()) {
             try {
                 HostAgentClient http = new HostAgentClient();
-                JSONObject ans = http.postJsonRawUrl(signalBaseUrl + "/api/p2p/offer", token, offer, 2200);
+                JSONObject ans = http.postJsonRawUrl(sigUrl + "/api/p2p/offer", token, offer, 2200);
                 onSignalingAnswer(ans);
             } catch (Exception e) {
                 Log.w("NNP2", "http offer failed: " + e.getMessage());
             }
         }
 
-        for (int round = 0; round < 8 && running.get() && !isConnected(); round++) {
+        for (int round = 0; round < 8 && isSessionAlive(gen) && !isConnected(); round++) {
             List<PeerCandidate> snap;
             synchronized (candLock) {
                 snap = new ArrayList<>(remoteCands);
@@ -1248,8 +1402,17 @@ public class UdpP2PClient {
         return bb.array();
     }
 
+    private static boolean isMainThread() {
+        try {
+            return Looper.myLooper() != null && Looper.myLooper() == Looper.getMainLooper();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private void sendHello(boolean active) {
-        sendToActive(buildHelloPacket(active));
+        byte[] pkt = buildHelloPacket(active);
+        sendToActiveSafe(pkt);
     }
 
     private void sendPliThrottled() {
@@ -1264,10 +1427,10 @@ public class UdpP2PClient {
         bb.putShort((short) 0);
         bb.put(authTag);
         bb.put(sid);
-        sendToActive(bb.array());
+        sendToActiveSafe(bb.array());
     }
 
-    private void sendByeQuiet() {
+    private byte[] buildByePacket() {
         ByteBuffer bb = ByteBuffer.allocate(24).order(ByteOrder.BIG_ENDIAN);
         bb.put(MAGIC);
         bb.put(PTYPE_BYE);
@@ -1275,7 +1438,16 @@ public class UdpP2PClient {
         bb.putShort((short) 0);
         bb.put(authTag);
         bb.put(sid);
-        sendToActive(bb.array());
+        return bb.array();
+    }
+
+    private void sendToActiveSafe(byte[] payload) {
+        if (payload == null) return;
+        if (isMainThread()) {
+            UDP_BG_SENDER.execute(() -> sendToActive(payload));
+        } else {
+            sendToActive(payload);
+        }
     }
 
     private boolean sendToActive(byte[] payload) {
@@ -1305,7 +1477,7 @@ public class UdpP2PClient {
             ws.setSoTimeout(400);
             PhysicalNetHelper.bindDatagramToWan(ws);
 
-            sendStunRequest(ws);
+            byte[] probeStunTx = sendStunRequest(ws);
             String pubIp = null;
             int pubPort = 0;
             byte[] buf = new byte[1024];
@@ -1316,7 +1488,7 @@ public class UdpP2PClient {
                     ws.receive(dp);
                     if (dp.getLength() >= 20 && buf[0] == 0x01 && buf[1] == 0x01) {
                         int[] outP = new int[1];
-                        String ip = parseStunResponse(buf, dp.getLength(), outP);
+                        String ip = parseStunResponse(buf, dp.getLength(), probeStunTx, outP);
                         if (ip != null) {
                             pubIp = ip;
                             pubPort = outP[0];
@@ -1446,8 +1618,8 @@ public class UdpP2PClient {
         return out;
     }
 
-    private static void sendStunRequest(DatagramSocket sock) {
-        if (STUN_HOST.isEmpty()) return;
+    private static byte[] sendStunRequest(DatagramSocket sock) {
+        if (STUN_HOST.isEmpty()) return null;
         try {
             byte[] txid = new byte[12];
             new SecureRandom().nextBytes(txid);
@@ -1458,15 +1630,22 @@ public class UdpP2PClient {
             bb.put(txid);
             byte[] req = bb.array();
             sock.send(new DatagramPacket(req, req.length, InetAddress.getByName(STUN_HOST), STUN_PORT));
-        } catch (Exception ignored) {}
+            return txid;
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
-    private static String parseStunResponse(byte[] data, int len, int[] outPort) {
+    private static String parseStunResponse(byte[] data, int len, byte[] expectedTxId, int[] outPort) {
         if (len < 20) return null;
         ByteBuffer bb = ByteBuffer.wrap(data, 0, len).order(ByteOrder.BIG_ENDIAN);
         int msgType = bb.getShort(0) & 0xFFFF;
         int cookie = bb.getInt(4);
         if (msgType != 0x0101 || cookie != STUN_MAGIC_COOKIE) return null;
+        if (expectedTxId == null || expectedTxId.length != 12) return null;
+        for (int i = 0; i < 12; i++) {
+            if (data[8 + i] != expectedTxId[i]) return null;
+        }
 
         String fallbackIp = null;
         int fallbackPort = 0;

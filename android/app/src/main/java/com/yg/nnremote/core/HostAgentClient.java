@@ -1,24 +1,13 @@
 package com.yg.nnremote.core;
 
-import android.annotation.SuppressLint;
-
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.Proxy;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.security.SecureRandom;
-import java.security.cert.X509Certificate;
-import java.util.concurrent.TimeUnit;
-
-import javax.net.ssl.SSLContext;
-import javax.net.ssl.SSLSocketFactory;
-import javax.net.ssl.TrustManager;
-import javax.net.ssl.X509TrustManager;
 
 import okhttp3.MediaType;
 import okhttp3.MultipartBody;
@@ -35,7 +24,7 @@ public class HostAgentClient {
     private volatile String token = "";
 
     public HostAgentClient() {
-        this.fallbackClient = buildTrustAllClient();
+        this.fallbackClient = PhysicalNetHelper.getFallbackClient();
     }
 
     private OkHttpClient clientFor(String url) {
@@ -44,36 +33,6 @@ public class HostAgentClient {
             if (phys != null) return phys;
         } catch (Exception ignored) {}
         return fallbackClient;
-    }
-
-    @SuppressLint("CustomX509TrustManager")
-    private static OkHttpClient buildTrustAllClient() {
-        try {
-            X509TrustManager tm = new X509TrustManager() {
-                @SuppressLint("TrustAllX509TrustManager")
-                @Override public void checkClientTrusted(X509Certificate[] chain, String authType) {}
-                @SuppressLint("TrustAllX509TrustManager")
-                @Override public void checkServerTrusted(X509Certificate[] chain, String authType) {}
-                @Override public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
-            };
-            SSLContext sc = SSLContext.getInstance("TLS");
-            sc.init(null, new TrustManager[]{tm}, new SecureRandom());
-            SSLSocketFactory sf = sc.getSocketFactory();
-            return new OkHttpClient.Builder()
-                    .proxy(Proxy.NO_PROXY)
-                    .connectTimeout(4, TimeUnit.SECONDS)
-                    .readTimeout(20, TimeUnit.SECONDS)
-                    .writeTimeout(45, TimeUnit.SECONDS)
-                    .sslSocketFactory(sf, tm)
-                    .hostnameVerifier((h, s) -> true)
-                    .build();
-        } catch (Exception e) {
-            return new OkHttpClient.Builder()
-                    .proxy(Proxy.NO_PROXY)
-                    .connectTimeout(4, TimeUnit.SECONDS)
-                    .readTimeout(20, TimeUnit.SECONDS)
-                    .build();
-        }
     }
 
     public void configure(String host, int port, String token) {

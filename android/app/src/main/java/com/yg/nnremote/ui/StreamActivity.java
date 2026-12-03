@@ -1,10 +1,12 @@
 package com.yg.nnremote.ui;
 
+import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
-import android.app.AlertDialog;
+import android.app.Dialog;
 import android.app.PictureInPictureParams;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
@@ -12,6 +14,8 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Rect;
 import android.graphics.SurfaceTexture;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -32,6 +36,7 @@ import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
+import android.view.animation.LinearInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -63,14 +68,17 @@ import com.yg.nnremote.R;
 import com.yg.nnremote.core.DownloadHelper;
 import com.yg.nnremote.core.HostAgentClient;
 import com.yg.nnremote.core.NativeFrameStreamEngine;
+import com.yg.nnremote.core.NnConfig;
+import com.yg.nnremote.core.P2PRouteManager;
 import com.yg.nnremote.core.PhysicalNetHelper;
 import com.yg.nnremote.core.PrePairedCryptoProvider;
-import com.yg.nnremote.core.NnConfig;
 import com.yg.nnremote.ui.kit.NnControlCenterView;
 import com.yg.nnremote.ui.kit.NnFloatBallView;
 import com.yg.nnremote.ui.kit.NnRollerView;
+import com.yg.nnremote.ui.kit.NnSheetDialog;
 import com.yg.nnremote.ui.kit.NnThumbMouseView;
 import com.yg.nnremote.ui.kit.NnToolbarView;
+import com.yg.nnremote.ui.kit.Ui;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -82,6 +90,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /**
@@ -102,7 +111,9 @@ public class StreamActivity extends AppCompatActivity implements SurfaceHolder.C
 
     private String sunshineHost = "";
     private boolean sunshineReady = false;
+    private boolean sunshineCallbackRegistered = false;
     private String agentBaseUrl = "";
+    private String hostOsType = "";
     private volatile String activeEngine = "native"; // native | sunshine
 
     private final JSONArray displaysList = new JSONArray();
@@ -112,7 +123,10 @@ public class StreamActivity extends AppCompatActivity implements SurfaceHolder.C
     // ---- XML 视图 ----
     private FrameLayout streamRoot, streamViewportArea, videoStageContainer, gestureLayer, mouseCornerLayer;
     private View statusBarSpacer;
-    private LinearLayout annotationBar;
+    private LinearLayout annotationBar, reconnectBanner;
+    private ImageView reconnectIconIv;
+    private TextView reconnectBannerTv, btnReconnectNow;
+    private ObjectAnimator reconnectSpinAnim;
     private SurfaceView streamSurface;
     private TextureView h264TextureView;
     private Surface h264Surface;
@@ -124,6 +138,27 @@ public class StreamActivity extends AppCompatActivity implements SurfaceHolder.C
     private ImageView btnCornerLeft, btnCornerRight, btnCornerMid;
     private NnRollerView rollerBarView;
     private TextView statsHudTv;
+
+    // ---- 网络切换自愈与 HUD 状态 ----
+    private ConnectivityManager connectivityManager;
+    private ConnectivityManager.NetworkCallback networkCallback;
+    private volatile long lastNetHandle = -1L;
+    private final AtomicBoolean reprobing = new AtomicBoolean(false);
+    private boolean pausedInBackground = false;
+    private boolean hudDetailed = false;
+    private int lastHudFps = 0, lastHudRtt = 0, lastHudW = 0, lastHudH = 0;
+    private String lastHudRouteHint = "";
+    private boolean reconnectBannerShowing = false;
+    private Dialog activeDialog;
+    private View.OnLayoutChangeListener viewportLayoutListener, rootLayoutListener;
+    private final Runnable hideRecoveredBannerTask = this::hideReconnectBanner;
+    private final Runnable networkChangeDebounceTask = () -> {
+        if (isFinishing() || isDestroyed()) return;
+        if ("native".equals(activeEngine)) {
+            frameEngine.triggerImmediateReconnect("网络切换");
+            triggerRouteReprobe(1);
+        }
+    };
 
     // ---- 代码挂载的串流组件 ----
     private NnToolbarView toolbar;
@@ -222,6 +257,7 @@ public class StreamActivity extends AppCompatActivity implements SurfaceHolder.C
         sunshineHost = strExtra("sunshine_host", "");
         sunshineReady = getIntent().getBooleanExtra("sunshine_ready", false);
         agentBaseUrl = strExtra("agent_base_url", cfg.relayUrl);
+        hostOsType = strExtra("host_os", cfg.hostOsType);
         isPortrait = getIntent().getBooleanExtra("start_portrait", true);
         boolean startViewOnly = getIntent().getBooleanExtra("view_only", false);
 
@@ -257,7 +293,7 @@ public class StreamActivity extends AppCompatActivity implements SurfaceHolder.C
         cursorScroller = new OverScroller(this);
         buildUuChrome();
         setupImeInsetsAndAvoidance();
-        streamViewportArea.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+        viewportLayoutListener = (v, l, t, r, b, ol, ot, or, ob) -> {
             int nw = r - l, nh = b - t;
             if (nw <= 0 || nh <= 0) return;
             boolean changed = nw != screenW || nh != screenH;
@@ -279,12 +315,14 @@ public class StreamActivity extends AppCompatActivity implements SurfaceHolder.C
             layoutH264TextureView();
             applySurfaceTransform(0f, 0f);
             clampCursor();
-        });
-        streamRoot.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+        };
+        streamViewportArea.addOnLayoutChangeListener(viewportLayoutListener);
+        rootLayoutListener = (v, l, t, r, b, ol, ot, or, ob) -> {
             if ((r - l) != (or - ol) || (b - t) != (ob - ot) || !ballPlaced) {
                 v.post(this::placeBall);
             }
-        });
+        };
+        streamRoot.addOnLayoutChangeListener(rootLayoutListener);
 
         loadCursorShape("arrow");
         setupCornerMouseAndRoller();
@@ -320,8 +358,9 @@ public class StreamActivity extends AppCompatActivity implements SurfaceHolder.C
             }
         });
 
-        // 先起零黑屏原生流
+        // 先起零黑屏原生流并注册网络切网自愈监听
         activeEngine = "native";
+        registerNetworkWatch();
         startNativeFrameEngine();
 
         boolean canTrySunshine = !"webrtc".equals(cfg.preferredEngine)
@@ -330,9 +369,35 @@ public class StreamActivity extends AppCompatActivity implements SurfaceHolder.C
                 && !"127.0.0.1".equals(sunshineHost);
         if (canTrySunshine) {
             streamSurface.getHolder().addCallback(this);
+            sunshineCallbackRegistered = true;
         }
 
         if (cfg.autoAdaptPhone) adaptPhoneScreen(false);
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        if (pausedInBackground) {
+            pausedInBackground = false;
+            frameEngine.setPaused(false);
+            if ("native".equals(activeEngine)) {
+                frameEngine.requestKeyframe();
+            }
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (!inPip && !isChangingConfigurations()) {
+            stopCursorFling();
+            ui.removeCallbacks(autoHideTask);
+            if (gesture != null) gesture.cancelAll();
+            if (keyboardDock != null) keyboardDock.releaseForLifecycle();
+            pausedInBackground = true;
+            frameEngine.setPaused(true);
+        }
     }
 
     @Override
@@ -434,8 +499,23 @@ public class StreamActivity extends AppCompatActivity implements SurfaceHolder.C
         touchRippleLayer = findViewById(R.id.touchRippleLayer);
         gestureLayer = findViewById(R.id.gestureLayer);
         pointerCursorIv = findViewById(R.id.pointerCursorIv);
+        reconnectBanner = findViewById(R.id.reconnectBanner);
+        reconnectIconIv = findViewById(R.id.reconnectIconIv);
+        reconnectBannerTv = findViewById(R.id.reconnectBannerTv);
+        btnReconnectNow = findViewById(R.id.btnReconnectNow);
+        if (btnReconnectNow != null) {
+            btnReconnectNow.setOnClickListener(v -> {
+                frameEngine.triggerImmediateReconnect("手动重试");
+                triggerRouteReprobe(1);
+            });
+        }
         statsHudTv = findViewById(R.id.statsHudTv);
         statsHudTv.setFontFeatureSettings("tnum"); // 等宽数字：FPS/ms 跳动时文字不抖
+        statsHudTv.setOnClickListener(v -> {
+            hudDetailed = !hudDetailed;
+            renderNativeHud();
+            haptic(v);
+        });
         mouseCornerLayer = findViewById(R.id.mouseCornerLayer);
         btnCornerLeft = findViewById(R.id.btnCornerLeft);
         btnCornerRight = findViewById(R.id.btnCornerRight);
@@ -634,6 +714,7 @@ public class StreamActivity extends AppCompatActivity implements SurfaceHolder.C
             hlp.setMarginEnd(dp(12) + (isPortrait ? 0 : toolbar.barWidthPx()));
             statsHudTv.setLayoutParams(hlp);
         }
+        updateReconnectBannerMargin();
         if (keyboardDock != null) {
             FrameLayout.LayoutParams klp = (FrameLayout.LayoutParams) keyboardDock.getLayoutParams();
             int target = systemImeVisible ? lastImeHeightPx : (isPortrait ? lastNavBarHeightPx : 0);
@@ -1379,6 +1460,7 @@ public class StreamActivity extends AppCompatActivity implements SurfaceHolder.C
     // ====== 4. 键盘与虚拟按键对接 ======
     private void setupKeyboardDock() {
         keyboardDock.bindExternalImeBridge(globalImeBridge, getWindow());
+        keyboardDock.setHostOs(hostOsType);
         keyboardDock.init(cfg, new NnKeyboardView.Callback() {
             @Override public void onSendUnicodeText(String text) {
                 if ("native".equals(activeEngine) && frameEngine.isControlReady()) {
@@ -1618,6 +1700,7 @@ public class StreamActivity extends AppCompatActivity implements SurfaceHolder.C
             cfg.showHud = on;
             cfg.save(StreamActivity.this);
             statsHudTv.setVisibility(on && !inPip ? View.VISIBLE : View.GONE);
+            updateReconnectBannerMargin();
         }
         @Override public String statsText() { return lastStatsText; }
         @Override public int autoHideOption() { return cfg.autoHideToolbarMode; }
@@ -1662,7 +1745,10 @@ public class StreamActivity extends AppCompatActivity implements SurfaceHolder.C
                 toast("已切换至 nn 原生串流");
             } else if (sunshineReady && sunshineHost != null && !sunshineHost.isEmpty() && !"127.0.0.1".equals(sunshineHost)) {
                 streamSurface.setVisibility(View.VISIBLE);
-                streamSurface.getHolder().addCallback(StreamActivity.this);
+                if (!sunshineCallbackRegistered) {
+                    streamSurface.getHolder().addCallback(StreamActivity.this);
+                    sunshineCallbackRegistered = true;
+                }
                 toast("正在启用局域网硬件直连...");
             } else {
                 toast("当前网络下仅支持 nn 原生串流");
@@ -1803,36 +1889,54 @@ public class StreamActivity extends AppCompatActivity implements SurfaceHolder.C
             thumbMouse.setVisibility(View.GONE);
             mouseCornerLayer.setVisibility(View.GONE);
             statsHudTv.setVisibility(View.GONE);
+            if (reconnectBanner != null) reconnectBanner.setVisibility(View.GONE);
             resetZoom();
         } else {
             if (cfg.showHud) statsHudTv.setVisibility(View.VISIBLE);
+            if (reconnectBanner != null && reconnectBannerShowing) reconnectBanner.setVisibility(View.VISIBLE);
             applyOrientationUI();
             applyControlMode(controlMode);
         }
         updateCursorVisibility();
     }
 
+    private void dismissActiveDialog() {
+        Dialog d = activeDialog;
+        activeDialog = null;
+        if (d != null && d.isShowing()) {
+            try { d.dismiss(); } catch (Exception ignored) {}
+        }
+    }
+
     private void confirmPcPower(String title, String okText, String action) {
-        new AlertDialog.Builder(this)
-                .setMessage(title)
-                .setPositiveButton(okText, (d, w) -> {
+        dismissActiveDialog();
+        activeDialog = NnSheetDialog.showConfirm(
+                this,
+                true,
+                title,
+                "执行后当前远程连接将会断开，请确认电脑端未保存内容已处理。",
+                okText,
+                true,
+                () -> {
                     agent.sendSystemAction(action);
                     toast("指令已发送");
-                })
-                .setNegativeButton("取消", null)
-                .show();
+                }
+        );
     }
 
     private void showGestureGuideDialog() {
-        new AlertDialog.Builder(this)
-                .setTitle("操控指南")
-                .setMessage("• 鼠标指针：单指滑动移动光标；轻点为左键单击；按住不动约 0.3 秒后拖动为按住左键拖拽；移动或拖拽时另一指轻点为右键。\n"
-                        + "• 屏幕触控：点哪点哪；单指滑动即按住左键拖拽；双指同时轻点为右键；画面放大后单指滑动平移画面。\n"
-                        + "• 双指：上下 / 左右滑动为滚轮，捏合缩放画面（0.8x ~ 6x，缩小松手自动回弹）。\n"
-                        + "• 虚拟鼠标（屏幕触控下）：轻点小球展开，拖动鼠标移动光标，左右键可按住拖拽，滚轮键上下拖动滚屏。\n"
-                        + "• 点击电脑上的输入框会自动弹出手机输入法。")
-                .setPositiveButton("知道了", null)
-                .show();
+        dismissActiveDialog();
+        activeDialog = NnSheetDialog.showInfo(
+                this,
+                true,
+                "操控指南",
+                "• 鼠标指针：单指滑动移动光标；轻点为左键单击；按住不动约 0.3 秒后拖动为按住左键拖拽；移动或拖拽时另一指轻点为右键。\n\n"
+                        + "• 屏幕触控：点哪点哪；单指滑动即按住左键拖拽；双指同时轻点为右键；画面放大后单指滑动平移画面。\n\n"
+                        + "• 双指手势：上下 / 左右滑动为滚轮，捏合缩放画面（0.8x ~ 6x，缩小松手自动回弹）。\n\n"
+                        + "• 虚拟鼠标（屏幕触控下）：轻点小球展开，拖动鼠标移动光标，左右键可按住拖拽，滚轮键上下拖动滚屏。\n\n"
+                        + "• 智能输入：点击电脑输入框自动弹出手机键盘；点击右上角性能 HUD 可切换精简 / 详细遥测视图。",
+                "知道了"
+        );
     }
 
     private void finishGracefully(boolean forceLock) {
@@ -1950,13 +2054,30 @@ public class StreamActivity extends AppCompatActivity implements SurfaceHolder.C
 
                     @Override public void onStats(int fps, int rttMs, int srcW, int srcH, String routeHint) {
                         if ("native".equals(activeEngine)) {
-                            int encH = frameEngine.getEncodedHeight();
-                            String res = encH > 0 ? (" · " + encH + "P") : "";
-                            lastStatsText = fps > 0
-                                    ? String.format(Locale.US, "%s%s · %d FPS · %d ms", routeHint, res, fps, rttMs)
-                                    : String.format(Locale.US, "%s · 待机(%dHz) · %d ms", routeHint, cfg.streamFps, rttMs);
-                            statsHudTv.setText(lastStatsText);
+                            lastHudFps = fps;
+                            lastHudRtt = rttMs;
+                            lastHudW = srcW;
+                            lastHudH = srcH;
+                            lastHudRouteHint = routeHint == null ? "" : routeHint;
+                            renderNativeHud();
                         }
+                    }
+
+                    @Override public void onConnectionStateChanged(NativeFrameStreamEngine.ConnState state,
+                                                                   int attempt, long nextRetryMs, String reason) {
+                        if (isFinishing() || isDestroyed() || !"native".equals(activeEngine)) return;
+                        if (state == NativeFrameStreamEngine.ConnState.RECONNECTING) {
+                            showReconnectingBanner(attempt);
+                        } else if (state == NativeFrameStreamEngine.ConnState.CONNECTED) {
+                            if (reconnectBannerShowing) {
+                                showRecoveredBanner();
+                            }
+                        }
+                    }
+
+                    @Override public void onNeedRouteReprobe(int attempt) {
+                        if (isFinishing() || isDestroyed() || !"native".equals(activeEngine)) return;
+                        triggerRouteReprobe(attempt);
                     }
 
                     @Override public void onRouteFallback(String newBaseUrl) {
@@ -2123,21 +2244,247 @@ public class StreamActivity extends AppCompatActivity implements SurfaceHolder.C
         Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
     }
 
+    // ====== 6.5 增强性能 HUD、网络切换监听与断线重连横幅 ======
+
+    private void renderNativeHud() {
+        if (statsHudTv == null || !"native".equals(activeEngine)) return;
+        int w = lastHudW > 0 ? lastHudW : hostDispW;
+        int h = lastHudH > 0 ? lastHudH : hostDispH;
+        String resStr = w + "×" + h;
+        String fpsStr = lastHudFps > 0 ? (lastHudFps + " FPS") : ("待机 " + cfg.streamFps + "Hz");
+        String transport = frameEngine.getTransportSummary();
+        String enc = frameEngine.getEncryptionSummary();
+
+        String line1 = String.format(Locale.US, "%s · %s · %d ms", resStr, fpsStr, Math.max(1, lastHudRtt));
+        String line2 = transport + " · " + enc;
+        if (hudDetailed) {
+            float decMs = frameEngine.getDecodeMs();
+            String decPart = decMs > 0f ? String.format(Locale.US, " · 解码 %.1fms", decMs) : "";
+            int fec = frameEngine.getFecCount();
+            int nack = frameEngine.getNackCount();
+            String qosPart = (fec > 0 || nack > 0) ? String.format(Locale.US, " · FEC %d/NACK %d", fec, nack) : "";
+            statsHudTv.setText(line1 + "\n" + line2 + decPart + qosPart);
+        } else {
+            statsHudTv.setText(line1 + "\n" + line2);
+        }
+        lastStatsText = "分辨率：" + resStr
+                + "\n帧率：" + fpsStr
+                + "\n延迟：" + Math.max(1, lastHudRtt) + " ms"
+                + "\n传输：" + transport + (lastHudRouteHint.isEmpty() ? "" : " (" + lastHudRouteHint + ")")
+                + "\n加密：" + enc;
+    }
+
+    private void registerNetworkWatch() {
+        try {
+            connectivityManager = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (connectivityManager == null) return;
+            Network active = connectivityManager.getActiveNetwork();
+            lastNetHandle = active != null ? active.getNetworkHandle() : -1L;
+            networkCallback = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(@NonNull Network network) {
+                    long h = network.getNetworkHandle();
+                    if (lastNetHandle != -1L && h != lastNetHandle) {
+                        lastNetHandle = h;
+                        scheduleNetworkChangeReconnect();
+                    } else if (lastNetHandle == -1L) {
+                        lastNetHandle = h;
+                    }
+                }
+
+                @Override
+                public void onLost(@NonNull Network network) {
+                    if (network.getNetworkHandle() == lastNetHandle) {
+                        lastNetHandle = -1L;
+                        scheduleNetworkChangeReconnect();
+                    }
+                }
+            };
+            connectivityManager.registerDefaultNetworkCallback(networkCallback);
+        } catch (Throwable ignored) {
+            networkCallback = null;
+        }
+    }
+
+    private void unregisterNetworkWatch() {
+        ConnectivityManager cm = connectivityManager;
+        ConnectivityManager.NetworkCallback cb = networkCallback;
+        networkCallback = null;
+        if (cm != null && cb != null) {
+            try { cm.unregisterNetworkCallback(cb); } catch (Throwable ignored) {}
+        }
+    }
+
+    private void scheduleNetworkChangeReconnect() {
+        ui.removeCallbacks(networkChangeDebounceTask);
+        ui.postDelayed(networkChangeDebounceTask, 350L);
+    }
+
+    private void triggerRouteReprobe(int attempt) {
+        if (!reprobing.compareAndSet(false, true)) return;
+        bgExec.execute(() -> {
+            try {
+                PhysicalNetHelper.onNetworkChanged();
+                P2PRouteManager.RouteResult res = P2PRouteManager.probeAndConnect(StreamActivity.this, cfg, false);
+                if (res != null && res.reachable && !isFinishing() && !isDestroyed()) {
+                    ui.post(() -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        agentBaseUrl = res.agentBaseUrl;
+                        agent.configureBaseUrl(res.agentBaseUrl, cfg.agentToken);
+                        frameEngine.updateEndpoints(res.agentBaseUrl, cfg.relayUrl);
+                        frameEngine.requestKeyframe();
+                    });
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                reprobing.set(false);
+            }
+        });
+    }
+
+    private void updateReconnectBannerMargin() {
+        if (reconnectBanner == null) return;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) reconnectBanner.getLayoutParams();
+        int targetTop = (isPortrait && cfg != null && cfg.showHud) ? dp(56) : dp(12);
+        if (lp.topMargin != targetTop) {
+            lp.topMargin = targetTop;
+            reconnectBanner.setLayoutParams(lp);
+        }
+    }
+
+    private void showReconnectingBanner(int attempt) {
+        if (reconnectBanner == null) return;
+        ui.removeCallbacks(hideRecoveredBannerTask);
+        reconnectBannerShowing = true;
+        String txt = attempt > 1
+                ? String.format(Locale.US, "网络波动，正在重新连接... (第%d次)", attempt)
+                : "网络波动，正在重新连接...";
+        reconnectBannerTv.setText(txt);
+        if (reconnectIconIv != null) {
+            reconnectIconIv.setImageResource(R.drawable.ic_nn_reconnect_16);
+            reconnectIconIv.setColorFilter(getColor(R.color.nn_amber_warn_dark));
+            if (reconnectSpinAnim == null) {
+                reconnectSpinAnim = ObjectAnimator.ofFloat(reconnectIconIv, View.ROTATION, 0f, 360f);
+                reconnectSpinAnim.setDuration(1100L);
+                reconnectSpinAnim.setRepeatCount(ValueAnimator.INFINITE);
+                reconnectSpinAnim.setInterpolator(new LinearInterpolator());
+            }
+            if (!reconnectSpinAnim.isRunning()) reconnectSpinAnim.start();
+        }
+        if (btnReconnectNow != null) btnReconnectNow.setVisibility(View.VISIBLE);
+        if (inPip) return;
+        if (reconnectBanner.getVisibility() != View.VISIBLE) {
+            reconnectBanner.animate().cancel();
+            reconnectBanner.setVisibility(View.VISIBLE);
+            reconnectBanner.setAlpha(0f);
+            reconnectBanner.setTranslationY(-dp(20));
+            reconnectBanner.animate()
+                    .alpha(1f)
+                    .translationY(0f)
+                    .setDuration(260L)
+                    .setInterpolator(Ui.spring(this))
+                    .start();
+        }
+    }
+
+    private void showRecoveredBanner() {
+        if (reconnectBanner == null) return;
+        ui.removeCallbacks(hideRecoveredBannerTask);
+        if (reconnectSpinAnim != null) {
+            reconnectSpinAnim.cancel();
+            if (reconnectIconIv != null) reconnectIconIv.setRotation(0f);
+        }
+        if (reconnectIconIv != null) {
+            reconnectIconIv.setImageResource(R.drawable.ic_nn_check_16);
+            reconnectIconIv.setColorFilter(getColor(R.color.nn_green_online));
+        }
+        if (btnReconnectNow != null) btnReconnectNow.setVisibility(View.GONE);
+        reconnectBannerTv.setText("连接已恢复，正在同步画面");
+        ui.postDelayed(hideRecoveredBannerTask, 1500L);
+    }
+
+    private void hideReconnectBanner() {
+        reconnectBannerShowing = false;
+        if (reconnectSpinAnim != null) {
+            reconnectSpinAnim.cancel();
+            if (reconnectIconIv != null) reconnectIconIv.setRotation(0f);
+        }
+        if (reconnectBanner == null || reconnectBanner.getVisibility() != View.VISIBLE) return;
+        reconnectBanner.animate().cancel();
+        reconnectBanner.animate()
+                .alpha(0f)
+                .translationY(-dp(16))
+                .setDuration(200L)
+                .setInterpolator(Ui.ease(this))
+                .withEndAction(() -> {
+                    if (!isFinishing() && !isDestroyed()) {
+                        reconnectBanner.setVisibility(View.GONE);
+                    }
+                })
+                .start();
+    }
+
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        dismissActiveDialog();
+        unregisterNetworkWatch();
         stopCursorFling();
         if (kbShiftAnim != null) {
             kbShiftAnim.cancel();
             kbShiftAnim = null;
         }
-        if (zoomBounceAnim != null) zoomBounceAnim.cancel();
+        if (zoomBounceAnim != null) {
+            zoomBounceAnim.cancel();
+            zoomBounceAnim = null;
+        }
+        if (reconnectSpinAnim != null) {
+            reconnectSpinAnim.cancel();
+            reconnectSpinAnim = null;
+        }
+        if (reconnectBanner != null) {
+            reconnectBanner.animate().cancel();
+        }
         if (imeGlobalLayoutListener != null && getWindow() != null && getWindow().getDecorView() != null) {
             getWindow().getDecorView().getViewTreeObserver().removeOnGlobalLayoutListener(imeGlobalLayoutListener);
             imeGlobalLayoutListener = null;
         }
+        if (streamRoot != null) {
+            ViewCompat.setOnApplyWindowInsetsListener(streamRoot, null);
+            if (rootLayoutListener != null) {
+                streamRoot.removeOnLayoutChangeListener(rootLayoutListener);
+                rootLayoutListener = null;
+            }
+        }
+        if (streamViewportArea != null && viewportLayoutListener != null) {
+            streamViewportArea.removeOnLayoutChangeListener(viewportLayoutListener);
+            viewportLayoutListener = null;
+        }
+        if (streamSurface != null && sunshineCallbackRegistered) {
+            streamSurface.getHolder().removeCallback(this);
+            sunshineCallbackRegistered = false;
+        }
+        if (h264TextureView != null) {
+            h264TextureView.setSurfaceTextureListener(null);
+        }
+        if (keyboardDock != null) {
+            keyboardDock.releaseForLifecycle();
+            keyboardDock.detachImeBridge();
+        }
         ui.removeCallbacksAndMessages(null);
         if (gesture != null) gesture.cancelAll();
+
+        // 先清 ImageView 引用再回收 Bitmap 与停止引擎，避免绘制已 recycle 的 Bitmap
+        if (nativeFrameIv != null) nativeFrameIv.setImageDrawable(null);
+        if (pointerCursorIv != null) pointerCursorIv.setImageDrawable(null);
+        for (Bitmap b : cursorCache.values()) {
+            if (b != null && !b.isRecycled()) {
+                try { b.recycle(); } catch (Exception ignored) {}
+            }
+        }
+        cursorCache.clear();
+
+        frameEngine.detachH264Surface();
         frameEngine.stop();
         if (h264Surface != null) {
             try { h264Surface.release(); } catch (Exception ignored) {}
@@ -2145,7 +2492,10 @@ public class StreamActivity extends AppCompatActivity implements SurfaceHolder.C
         }
         if (nvConn != null) {
             try { nvConn.stop(); } catch (Exception ignored) {}
+            nvConn = null;
         }
+        videoRenderer = null;
+        audioRenderer = null;
         bgExec.shutdownNow();
     }
 }

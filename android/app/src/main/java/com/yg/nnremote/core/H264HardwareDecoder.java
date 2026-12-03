@@ -18,16 +18,19 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
  * 低延迟硬件 H.264 (Annex-B) MediaCodec 解码器：
  * 1. 对每个 IDR 关键帧内的 SPS NALU 动态重写 VUI bitstream_restriction：
- *    num_ref_frames = 1, max_num_reorder_frames = 0, max_dec_frame_buffering = 1，
- *    从比特流语法层禁止高通/联发科/麒麟解码器分配 6~8 帧 DPB 重排缓冲池！
- * 2. 启用芯片厂私有的瞬时解码键：
- *    vendor.qti-ext-dec-instant-decode.enable = 1 / vendor.qti-ext-dec-low-latency.enable = 1。
- * 3. 拆分独立实时输入线程 (NN-H264In) 与独立实时输出渲染线程 (NN-H264Out)，
- *    DSP 解完瞬间 0ms 立即 releaseOutputBuffer 上屏，杜绝跨帧等待延迟。
+ *    num_ref_frames = 1, max_num_reorder_frames = 0, max_dec_frame_buffering = 1。
+ * 2. 启用芯片厂私有瞬时解码键与 Android 11+ KEY_LOW_LATENCY。
+ * 3. 使用 ReentrantReadWriteLock 严格保护 MediaCodec 生命周期：
+ *    - inputLoop / outputLoop 并发持读锁执行低超时(8ms)编解码队列操作，零性能损失；
+ *    - detachSurface / stop / configureCodec 持写锁同步停止并释放 MediaCodec，彻底杜绝
+ *      SurfaceTexture 销毁时跨线程向已释放 Surface 渲染引发的 Native Crash。
+ * 4. sessionGen 代次隔离确保重复 start/stop 绝不复活旧线程。
  */
 public class H264HardwareDecoder {
     private static final String TAG = "NN-H264Dec";
@@ -82,10 +85,11 @@ public class H264HardwareDecoder {
     }
 
     private final AtomicBoolean running = new AtomicBoolean(false);
+    private final AtomicInteger sessionGen = new AtomicInteger(0);
     private final BlockingQueue<EncodedFrame> queue = new LinkedBlockingQueue<>();
     private final ConcurrentHashMap<Long, FrameMeta> ptsMetaMap = new ConcurrentHashMap<>();
     private final Object surfaceLock = new Object();
-    private final Object codecLock = new Object();
+    private final ReentrantReadWriteLock codecRwLock = new ReentrantReadWriteLock();
 
     private volatile Surface outputSurface = null;
     private volatile boolean surfaceChanged = false;
@@ -110,22 +114,26 @@ public class H264HardwareDecoder {
     }
 
     public synchronized void start(Callback cb) {
+        stop();
         this.callback = cb;
-        if (running.getAndSet(true)) return;
         queue.clear();
         ptsMetaMap.clear();
         awaitingIdr = true;
+        final int gen = sessionGen.incrementAndGet();
+        running.set(true);
 
-        inputThread = new Thread(this::inputLoop, "NN-H264In");
+        inputThread = new Thread(() -> inputLoop(gen), "NN-H264In-" + gen);
         inputThread.setPriority(Thread.MAX_PRIORITY);
-        outputThread = new Thread(this::outputLoop, "NN-H264Out");
+        outputThread = new Thread(() -> outputLoop(gen), "NN-H264Out-" + gen);
         outputThread.setPriority(Thread.MAX_PRIORITY);
         inputThread.start();
         outputThread.start();
     }
 
     public synchronized void stop() {
+        sessionGen.incrementAndGet();
         running.set(false);
+        callback = null;
         queue.clear();
         ptsMetaMap.clear();
         Thread ti = inputThread;
@@ -134,7 +142,15 @@ public class H264HardwareDecoder {
         outputThread = null;
         if (ti != null) ti.interrupt();
         if (to != null) to.interrupt();
+        // 写锁同步释放 MediaCodec，确保在方法返回前没有任何读写线程仍在使用旧解码器或 Surface
         releaseCodecQuiet();
+        joinQuiet(ti, 250L);
+        joinQuiet(to, 250L);
+    }
+
+    private static void joinQuiet(Thread t, long ms) {
+        if (t == null || t == Thread.currentThread()) return;
+        try { t.join(ms); } catch (InterruptedException ignored) {}
     }
 
     public void attachSurface(Surface surface) {
@@ -148,6 +164,10 @@ public class H264HardwareDecoder {
         requestKeyframeThrottled();
     }
 
+    /**
+     * 同步解绑 Surface 并立即在写锁下释放绑定的 MediaCodec，
+     * 防止 onSurfaceTextureDestroyed 紧接着 release() Surface 时触发 Native Crash。
+     */
     public void detachSurface() {
         synchronized (surfaceLock) {
             outputSurface = null;
@@ -155,6 +175,7 @@ public class H264HardwareDecoder {
             awaitingIdr = true;
         }
         queue.clear();
+        releaseCodecQuiet();
     }
 
     public boolean hasValidSurface() {
@@ -171,7 +192,6 @@ public class H264HardwareDecoder {
         if (isKeyframe) {
             queue.clear();
         } else if (queue.size() >= 6) {
-            // Never accumulate input backlog; request clean IDR if decoder stalled
             queue.clear();
             awaitingIdr = true;
             requestKeyframeThrottled();
@@ -188,12 +208,16 @@ public class H264HardwareDecoder {
         if (cb != null) cb.onNeedKeyframe();
     }
 
-    private void inputLoop() {
+    private boolean isSessionAlive(int gen) {
+        return running.get() && sessionGen.get() == gen;
+    }
+
+    private void inputLoop(int gen) {
         try {
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY);
         } catch (Throwable ignored) {}
 
-        while (running.get()) {
+        while (isSessionAlive(gen)) {
             try {
                 if (surfaceChanged) {
                     synchronized (surfaceLock) {
@@ -203,8 +227,8 @@ public class H264HardwareDecoder {
                     awaitingIdr = true;
                 }
 
-                EncodedFrame f = queue.poll(60, TimeUnit.MILLISECONDS);
-                if (f == null || !running.get()) continue;
+                EncodedFrame f = queue.poll(50, TimeUnit.MILLISECONDS);
+                if (f == null || !isSessionAlive(gen)) continue;
 
                 Surface surf;
                 synchronized (surfaceLock) {
@@ -230,7 +254,6 @@ public class H264HardwareDecoder {
                         Thread.sleep(100);
                         continue;
                     }
-                    mc = codec;
                     awaitingIdr = false;
                 } else if (awaitingIdr) {
                     if (!f.isKeyframe) {
@@ -239,8 +262,6 @@ public class H264HardwareDecoder {
                     }
                     awaitingIdr = false;
                 }
-
-                if (mc == null) continue;
 
                 byte[] payloadBuf = f.data;
                 int payloadOff = f.offset;
@@ -254,76 +275,94 @@ public class H264HardwareDecoder {
                     }
                 }
 
-                int inIdx = mc.dequeueInputBuffer(10_000);
-                if (inIdx < 0) {
-                    inIdx = mc.dequeueInputBuffer(8_000);
+                boolean needReset = false;
+                boolean needKf = false;
+                codecRwLock.readLock().lock();
+                try {
+                    if (!isSessionAlive(gen)) break;
+                    mc = codec;
+                    if (mc == null) continue;
+                    int inIdx = mc.dequeueInputBuffer(8_000);
+                    if (inIdx < 0) {
+                        inIdx = mc.dequeueInputBuffer(6_000);
+                    }
+                    if (inIdx < 0) {
+                        awaitingIdr = true;
+                        needKf = true;
+                    } else {
+                        ByteBuffer inBuf = mc.getInputBuffer(inIdx);
+                        if (inBuf == null) {
+                            needReset = true;
+                            needKf = true;
+                        } else {
+                            inBuf.clear();
+                            if (payloadLen > inBuf.remaining()) {
+                                minInputSize = Math.max(minInputSize,
+                                        Math.min(payloadLen + payloadLen / 2, 32 * 1024 * 1024));
+                                needReset = true;
+                                needKf = true;
+                            } else {
+                                inBuf.put(payloadBuf, payloadOff, payloadLen);
+                                ptsUs += 16_666L;
+                                long curPts = ptsUs;
+                                FrameMeta meta = new FrameMeta(
+                                        System.nanoTime(), f.origW, f.origH, f.frameW, f.frameH, f.cursorShape
+                                );
+                                fallbackMeta = meta;
+                                ptsMetaMap.put(curPts, meta);
+                                if (ptsMetaMap.size() > 64) {
+                                    ptsMetaMap.clear();
+                                    ptsMetaMap.put(curPts, meta);
+                                }
+                                int flags = f.isKeyframe ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0;
+                                mc.queueInputBuffer(inIdx, 0, payloadLen, curPts, flags);
+                            }
+                        }
+                    }
+                } finally {
+                    codecRwLock.readLock().unlock();
                 }
-                if (inIdx < 0) {
-                    // 丢帧会破坏参考帧链，必须请求 IDR 并从关键帧恢复。
-                    awaitingIdr = true;
-                    requestKeyframeThrottled();
-                    continue;
-                }
-                ByteBuffer inBuf = mc.getInputBuffer(inIdx);
-                if (inBuf == null) {
+
+                if (needReset) {
                     releaseCodecQuiet();
                     awaitingIdr = true;
+                }
+                if (needKf) {
                     requestKeyframeThrottled();
-                    continue;
                 }
-                inBuf.clear();
-                if (payloadLen > inBuf.remaining()) {
-                    // 输入缓冲区不足时宁可重置解码器，也不要截断 NAL 产生花屏。
-                    // 同时记下所需大小，重建时放大输入缓冲区；否则每个大关键帧都会被丢掉，画面一直黑屏。
-                    minInputSize = Math.max(minInputSize, Math.min(payloadLen + payloadLen / 2, 32 * 1024 * 1024));
-                    releaseCodecQuiet();
-                    awaitingIdr = true;
-                    requestKeyframeThrottled();
-                    continue;
-                }
-                inBuf.put(payloadBuf, payloadOff, payloadLen);
-                ptsUs += 16_666L;
-                long curPts = ptsUs;
-                FrameMeta meta = new FrameMeta(
-                        System.nanoTime(), f.origW, f.origH, f.frameW, f.frameH, f.cursorShape
-                );
-                fallbackMeta = meta;
-                ptsMetaMap.put(curPts, meta);
-                if (ptsMetaMap.size() > 64) {
-                    ptsMetaMap.clear();
-                    ptsMetaMap.put(curPts, meta);
-                }
-                int flags = f.isKeyframe ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0;
-                mc.queueInputBuffer(inIdx, 0, payloadLen, curPts, flags);
             } catch (InterruptedException ignored) {
+                if (!isSessionAlive(gen)) break;
             } catch (Throwable t) {
+                if (!isSessionAlive(gen)) break;
                 Log.w(TAG, "Input decode error, resetting codec: " + t.getMessage());
                 releaseCodecQuiet();
                 awaitingIdr = true;
                 requestKeyframeThrottled();
             }
         }
-        releaseCodecQuiet();
     }
 
     /**
-     * Dedicated zero-wait output drainer: blocks directly on hardware DSP output queue
-     * and renders every decoded frame within microseconds of completion.
+     * Dedicated zero-wait output drainer: 持读锁安全出队渲染，与 detachSurface/stop 的写锁互斥。
      */
-    private void outputLoop() {
+    private void outputLoop(int gen) {
         try {
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY);
         } catch (Throwable ignored) {}
 
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-        while (running.get()) {
-            MediaCodec mc = codec;
-            if (mc == null) {
+        while (isSessionAlive(gen)) {
+            if (codec == null) {
                 try { Thread.sleep(8); } catch (InterruptedException ignored) { break; }
                 continue;
             }
+            FrameMeta renderedMeta = null;
+            codecRwLock.readLock().lock();
             try {
-                int outIdx = mc.dequeueOutputBuffer(info, 16_000);
+                if (!isSessionAlive(gen)) break;
+                MediaCodec mc = codec;
+                if (mc == null) continue;
+                int outIdx = mc.dequeueOutputBuffer(info, 8_000);
                 if (outIdx >= 0) {
                     boolean render = (info.size > 0);
                     mc.releaseOutputBuffer(outIdx, render);
@@ -336,14 +375,7 @@ public class H264HardwareDecoder {
                                 lastDecodeMs = (lastDecodeMs <= 0f) ? ms : (lastDecodeMs * 0.65f + ms * 0.35f);
                             }
                         }
-                        Callback cb = callback;
-                        if (cb != null) {
-                            cb.onFrameRendered(
-                                    meta.origW, meta.origH,
-                                    meta.frameW, meta.frameH,
-                                    meta.cursorShape
-                            );
-                        }
+                        renderedMeta = meta;
                     }
                 } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     try {
@@ -351,10 +383,22 @@ public class H264HardwareDecoder {
                     } catch (Throwable ignored) {}
                 }
             } catch (IllegalStateException ignored) {
-                // Codec is reconfiguring on inputThread
-                try { Thread.sleep(5); } catch (InterruptedException ie) { break; }
+                // Codec is reconfiguring or released
             } catch (Throwable t) {
-                try { Thread.sleep(8); } catch (InterruptedException ie) { break; }
+                if (!isSessionAlive(gen)) break;
+            } finally {
+                codecRwLock.readLock().unlock();
+            }
+
+            if (renderedMeta != null && isSessionAlive(gen)) {
+                Callback cb = callback;
+                if (cb != null) {
+                    cb.onFrameRendered(
+                            renderedMeta.origW, renderedMeta.origH,
+                            renderedMeta.frameW, renderedMeta.frameH,
+                            renderedMeta.cursorShape
+                    );
+                }
             }
         }
     }
@@ -437,18 +481,22 @@ public class H264HardwareDecoder {
     }
 
     private boolean configureCodec(Surface surface, int w, int h) {
-        synchronized (codecLock) {
-            releaseCodecQuiet();
+        codecRwLock.writeLock().lock();
+        try {
+            releaseCodecLocked();
+            synchronized (surfaceLock) {
+                if (outputSurface != surface) return false;
+            }
             if (surface == null || !surface.isValid() || w < 64 || h < 64) return false;
+            MediaCodec mc = null;
             try {
-                MediaCodec mc = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+                mc = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
                 MediaFormat fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h);
                 fmt.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, Math.max(minInputSize, Math.max(768 * 1024, w * h)));
                 fmt.setInteger(MediaFormat.KEY_PRIORITY, 0);
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     fmt.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
                 }
-                // vendor instant-decode & zero-DPB options
                 fmt.setInteger("vendor.qti-ext-dec-instant-decode.enable", 1);
                 fmt.setInteger("vendor.qti-ext-dec-low-latency.enable", 1);
                 fmt.setInteger("vendor.rtc-ext-dec-low-latency.enable", 1);
@@ -469,23 +517,36 @@ public class H264HardwareDecoder {
                 return true;
             } catch (Throwable t) {
                 Log.e(TAG, "Failed to configure hardware AVC decoder " + w + "x" + h + ": " + t.getMessage());
-                releaseCodecQuiet();
+                if (mc != null) {
+                    try { mc.stop(); } catch (Exception ignored) {}
+                    try { mc.release(); } catch (Exception ignored) {}
+                }
+                releaseCodecLocked();
                 return false;
             }
+        } finally {
+            codecRwLock.writeLock().unlock();
         }
     }
 
     private void releaseCodecQuiet() {
-        synchronized (codecLock) {
-            MediaCodec mc = codec;
-            codec = null;
-            configuredW = 0;
-            configuredH = 0;
-            ptsMetaMap.clear();
-            if (mc != null) {
-                try { mc.stop(); } catch (Exception ignored) {}
-                try { mc.release(); } catch (Exception ignored) {}
-            }
+        codecRwLock.writeLock().lock();
+        try {
+            releaseCodecLocked();
+        } finally {
+            codecRwLock.writeLock().unlock();
+        }
+    }
+
+    private void releaseCodecLocked() {
+        MediaCodec mc = codec;
+        codec = null;
+        configuredW = 0;
+        configuredH = 0;
+        ptsMetaMap.clear();
+        if (mc != null) {
+            try { mc.stop(); } catch (Exception ignored) {}
+            try { mc.release(); } catch (Exception ignored) {}
         }
     }
 }

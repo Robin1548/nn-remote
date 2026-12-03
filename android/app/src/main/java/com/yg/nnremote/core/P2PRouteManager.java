@@ -17,6 +17,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -25,7 +26,7 @@ import okhttp3.Response;
 /**
  * 智能连接路由（物理网卡直连优先 + 自动绕过手机 VPN/代理）：
  * 1) 始终通过 PhysicalNetHelper 绑定物理 Wi-Fi / 蜂窝网卡直连访问中继或局域网
- * 2) 并发端到端探测局域网候选，命中即直连 + Sunshine 硬件低延迟串流
+ * 2) 并发端到端探测局域网候选（线程池上限封顶防 OOM），命中即直连 + Sunshine 硬件低延迟串流
  * 3) 仅在无 VPN 且 EasyTier 实测比物理直连云通道更快时才选 127.0.0.1:48080，否则秒进物理直连云通道
  */
 public class P2PRouteManager {
@@ -40,10 +41,21 @@ public class P2PRouteManager {
         public final int rttMs;
         public final String diagSummary;
         public final JSONObject cachedInfo;
+        public final String osType;
+        public final String platformName;
 
         public RouteResult(boolean reachable, boolean sunshineDirectReady, boolean webrtcReady,
                            boolean usingBuiltInEasyTier, String sunshineHost, String agentBaseUrl,
                            String label, int rttMs, String diagSummary, JSONObject cachedInfo) {
+            this(reachable, sunshineDirectReady, webrtcReady, usingBuiltInEasyTier,
+                    sunshineHost, agentBaseUrl, label, rttMs, diagSummary, cachedInfo,
+                    extractOsType(cachedInfo), extractPlatformName(cachedInfo));
+        }
+
+        public RouteResult(boolean reachable, boolean sunshineDirectReady, boolean webrtcReady,
+                           boolean usingBuiltInEasyTier, String sunshineHost, String agentBaseUrl,
+                           String label, int rttMs, String diagSummary, JSONObject cachedInfo,
+                           String osType, String platformName) {
             this.reachable = reachable;
             this.sunshineDirectReady = sunshineDirectReady;
             this.webrtcReady = webrtcReady;
@@ -54,6 +66,19 @@ public class P2PRouteManager {
             this.rttMs = rttMs;
             this.diagSummary = diagSummary;
             this.cachedInfo = cachedInfo;
+            this.osType = osType == null ? "" : osType;
+            this.platformName = platformName == null ? "" : platformName;
+        }
+
+        private static String extractOsType(JSONObject info) {
+            if (info == null) return "";
+            return NnConfig.normalizeOsType(info.optString("os", ""), info.optString("platform_name", ""));
+        }
+
+        private static String extractPlatformName(JSONObject info) {
+            if (info == null) return "";
+            String norm = extractOsType(info);
+            return NnConfig.formatPlatformLabel(norm, info.optString("platform_name", ""));
         }
     }
 
@@ -61,11 +86,14 @@ public class P2PRouteManager {
     private static final StringBuilder easyTierLog = new StringBuilder();
     private static final int[] FORWARD_TCP_PORTS = {47984, 47989, 48010, 48080};
     private static final int[] FORWARD_UDP_PORTS = {47998, 47999, 48000, 48010};
+    private static final int MAX_PROBE_THREADS = 8;
+    private static final int MAX_LAN_CANDIDATES = 16;
 
     public static synchronized void stopBuiltInEasyTier() {
-        if (easytierProc != null) {
-            try { easytierProc.destroyForcibly(); } catch (Exception ignored) {}
-            easytierProc = null;
+        Process p = easytierProc;
+        easytierProc = null;
+        if (p != null) {
+            try { p.destroyForcibly(); } catch (Exception ignored) {}
         }
     }
 
@@ -77,6 +105,18 @@ public class P2PRouteManager {
 
     public static int tcpPing(String ip, int port, int timeoutMs) {
         return PhysicalNetHelper.connectTcpDirect(ip, port, timeoutMs);
+    }
+
+    public static String formatHttpBaseUrl(String host, int port) {
+        String h = host == null ? "" : host.trim();
+        int p = (port > 0 && port <= 65535) ? port : 48080;
+        if (h.startsWith("http://") || h.startsWith("https://")) {
+            return h.endsWith("/") ? h.substring(0, h.length() - 1) : h;
+        }
+        if (h.contains(":") && !h.startsWith("[")) {
+            return "http://[" + h + "]:" + p;
+        }
+        return "http://" + h + ":" + p;
     }
 
     /**
@@ -102,13 +142,64 @@ public class P2PRouteManager {
         }
     }
 
+    /**
+     * 轻量探测指定设备在线状态、系统类型、最优选路与 RTT（供多设备簿后台并行刷新，不启动 EasyTier）。
+     */
+    public static RouteResult probeDeviceLite(Context ctx, NnConfig.DeviceProfile dev) {
+        if (dev == null) {
+            return new RouteResult(false, false, false, false, "", "", "离线", -1, "", null);
+        }
+        PhysicalNetHelper.init(ctx);
+        int port = dev.httpPort > 0 ? dev.httpPort : 48080;
+        Set<String> lanSet = new LinkedHashSet<>();
+        if (dev.lanIp != null && !dev.lanIp.trim().isEmpty()) lanSet.add(dev.lanIp.trim());
+        for (String ip : dev.lanCandidates) {
+            if (ip != null && !ip.trim().isEmpty() && lanSet.size() < 6) lanSet.add(ip.trim());
+        }
+
+        HostAgentClient probeHttp = new HostAgentClient();
+        for (String ip : lanSet) {
+            String base = formatHttpBaseUrl(ip, port);
+            int rtt = httpHealthPing(base, 650);
+            if (rtt >= 0) {
+                JSONObject info = null;
+                try {
+                    info = probeHttp.getJsonRawUrl(base + "/api/info", dev.token);
+                } catch (Exception ignored) {}
+                String tag = "10.0.2.2".equals(ip) ? "本机直连" : "局域网直连";
+                return new RouteResult(true, false, true, false, "", base, tag, rtt, "", info);
+            }
+        }
+
+        String relayBase = dev.effectiveRelayUrl();
+        if (!relayBase.isEmpty()) {
+            long t0 = System.nanoTime();
+            try {
+                JSONObject info = probeHttp.getJsonRawUrl(relayBase + "/api/info", dev.token);
+                int rtt = (int) Math.max(1, (System.nanoTime() - t0) / 1_000_000L);
+                int warmRtt = httpHealthPing(relayBase, 1000);
+                if (warmRtt > 0) rtt = warmRtt;
+                boolean ok = info.optBoolean("ok", true);
+                if (ok) {
+                    return new RouteResult(true, false, true, false, "", relayBase, "云端中继", rtt, "", info);
+                }
+            } catch (Exception ignored) {}
+        }
+        return new RouteResult(false, false, false, false, "", "", "离线", -1, "", null);
+    }
+
     public static RouteResult probeAndConnect(Context ctx, NnConfig cfg) {
+        return probeAndConnect(ctx, cfg, true);
+    }
+
+    public static RouteResult probeAndConnect(Context ctx, NnConfig cfg, boolean allowEasyTier) {
         PhysicalNetHelper.init(ctx);
         StringBuilder diag = new StringBuilder();
         Set<String> candidates = new LinkedHashSet<>();
+        int httpPort = (cfg.hostHttpPort > 0 && cfg.hostHttpPort <= 65535) ? cfg.hostHttpPort : 48080;
 
         if (cfg.customHostIp != null && !cfg.customHostIp.isEmpty()) {
-            candidates.add(cfg.customHostIp);
+            candidates.add(cfg.customHostIp.trim());
         }
         if (Build.FINGERPRINT.contains("generic") || Build.MODEL.contains("Emulator") || Build.MODEL.contains("sdk_gphone")) {
             candidates.add("10.0.2.2");
@@ -134,7 +225,7 @@ public class P2PRouteManager {
                 cachedInfoTmp = info;
                 JSONArray ips = info.optJSONArray("ips");
                 if (ips != null) {
-                    for (int i = 0; i < ips.length(); i++) {
+                    for (int i = 0; i < ips.length() && candidates.size() < MAX_LAN_CANDIDATES; i++) {
                         String ip = ips.optString(i, "").trim();
                         if (!ip.isEmpty() && !ip.startsWith("100.") && !ip.startsWith("198.18.")) {
                             candidates.add(ip);
@@ -150,45 +241,56 @@ public class P2PRouteManager {
         final JSONObject finalCachedInfo = cachedInfoTmp;
 
         for (String lan : cfg.lanCandidates) {
-            if (lan != null && !lan.isEmpty()) candidates.add(lan);
+            if (lan != null && !lan.trim().isEmpty() && candidates.size() < MAX_LAN_CANDIDATES) {
+                candidates.add(lan.trim());
+            }
         }
-        if (cfg.hasEasyTier()) candidates.add(cfg.easytierVirtualHost);
-
-        // Concurrent HTTP health probe across physical LAN & direct candidates
-        ExecutorService pool = Executors.newFixedThreadPool(Math.max(2, candidates.size()));
-        List<Callable<RouteResult>> tasks = new ArrayList<>();
-        for (String ip : candidates) {
-            tasks.add(() -> {
-                String candidateUrl = "http://" + ip + ":48080";
-                int rttAgent = httpHealthPing(candidateUrl, 800);
-                int rttSun = tcpPing(ip, 47989, 700);
-                if (rttAgent >= 0) {
-                    boolean directSun = rttSun >= 0 && !ip.equals("127.0.0.1");
-                    String tag = "10.0.2.2".equals(ip) ? "本机P2P" : "局域网P2P";
-                    return new RouteResult(true, directSun, true,
-                            false, directSun ? ip : "", candidateUrl, tag, rttAgent, "", finalCachedInfo);
-                }
-                return null;
-            });
+        if (cfg.hasEasyTier() && candidates.size() < MAX_LAN_CANDIDATES) {
+            candidates.add(cfg.easytierVirtualHost.trim());
         }
 
-        try {
-            List<Future<RouteResult>> futures = pool.invokeAll(tasks);
-            RouteResult best = null;
-            for (Future<RouteResult> f : futures) {
-                RouteResult r = f.get();
-                if (r != null && (best == null || r.rttMs < best.rttMs)) {
-                    best = r;
+        // Concurrent HTTP health probe across physical LAN & direct candidates (bounded thread pool)
+        if (!candidates.isEmpty()) {
+            int poolSize = Math.max(2, Math.min(MAX_PROBE_THREADS, candidates.size()));
+            ExecutorService pool = Executors.newFixedThreadPool(poolSize);
+            List<Callable<RouteResult>> tasks = new ArrayList<>();
+            for (String ip : candidates) {
+                tasks.add(() -> {
+                    String candidateUrl = formatHttpBaseUrl(ip, httpPort);
+                    int rttAgent = httpHealthPing(candidateUrl, 800);
+                    if (rttAgent >= 0) {
+                        int rttSun = tcpPing(ip, 47989, 650);
+                        boolean directSun = rttSun >= 0 && !"127.0.0.1".equals(ip);
+                        String tag = "10.0.2.2".equals(ip) ? "本机直连" : "局域网直连";
+                        return new RouteResult(true, directSun, true,
+                                false, directSun ? ip : "", candidateUrl, tag, rttAgent, "", finalCachedInfo);
+                    }
+                    return null;
+                });
+            }
+
+            try {
+                List<Future<RouteResult>> futures = pool.invokeAll(tasks, 2200L, TimeUnit.MILLISECONDS);
+                RouteResult best = null;
+                for (Future<RouteResult> f : futures) {
+                    if (f.isCancelled()) continue;
+                    try {
+                        RouteResult r = f.get();
+                        if (r != null && (best == null || r.rttMs < best.rttMs)) {
+                            best = r;
+                        }
+                    } catch (Exception ignored) {}
                 }
+                if (best != null) {
+                    diag.append("直连探测: ").append(best.label).append(" (").append(best.rttMs).append(" ms)");
+                    return new RouteResult(true, best.sunshineDirectReady, best.webrtcReady,
+                            false, best.sunshineHost, best.agentBaseUrl, best.label, best.rttMs,
+                            diag.toString(), finalCachedInfo);
+                }
+            } catch (Exception ignored) {
+            } finally {
+                pool.shutdownNow();
             }
-            if (best != null) {
-                diag.append("直连探测: ").append(best.label).append(" (").append(best.rttMs).append(" ms)");
-                return new RouteResult(true, best.sunshineDirectReady, best.webrtcReady,
-                        false, best.sunshineHost, best.agentBaseUrl, best.label, best.rttMs, diag.toString(), finalCachedInfo);
-            }
-        } catch (Exception ignored) {
-        } finally {
-            pool.shutdownNow();
         }
         diag.append("局域网探测: 未命中同网段主机\n");
 
@@ -209,13 +311,14 @@ public class P2PRouteManager {
         }
 
         boolean vpnActive = PhysicalNetHelper.isVpnActive();
-        // Built-in EasyTier P2P fallback only when VPN is off
-        if (!"webrtc".equals(cfg.preferredEngine) && !vpnActive && cfg.hasEasyTier()) {
+        // Built-in EasyTier P2P fallback only when allowed and VPN is off
+        if (allowEasyTier && !"webrtc".equals(cfg.preferredEngine) && !vpnActive && cfg.hasEasyTier()) {
             boolean launched = startBuiltInEasyTier(ctx, cfg);
             diag.append("直连加速服务: ").append(launched ? "启动中..." : "系统环境限制未启用").append("\n");
             if (launched) {
                 for (int i = 0; i < 6; i++) {
-                    if (easytierProc == null || !easytierProc.isAlive()) {
+                    Process curProc = easytierProc;
+                    if (curProc == null || !curProc.isAlive()) {
                         appendLog("[P2P] exited early, using physical relay channel");
                         break;
                     }
@@ -310,10 +413,11 @@ public class P2PRouteManager {
             ProcessBuilder pb = new ProcessBuilder(cmd);
             pb.redirectErrorStream(true);
             pb.directory(ctx.getFilesDir());
-            easytierProc = pb.start();
+            final Process proc = pb.start();
+            easytierProc = proc;
             appendLog("[P2P] started");
             new Thread(() -> {
-                try (BufferedReader br = new BufferedReader(new InputStreamReader(easytierProc.getInputStream()))) {
+                try (BufferedReader br = new BufferedReader(new InputStreamReader(proc.getInputStream()))) {
                     String line;
                     while ((line = br.readLine()) != null) appendLog(line);
                 } catch (Exception ignored) {}

@@ -19,9 +19,11 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import okhttp3.Call;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -32,12 +34,18 @@ import okhttp3.WebSocket;
 import okhttp3.WebSocketListener;
 
 /**
- * 原生高速二进制流 (NNF2 增量脏矩形) + 物理网卡直连 + 持久控制 WebSocket 引擎：
- * - 彻底绕过 VPN (tun0) 与系统代理，走物理 Wi-Fi / 蜂窝网卡直连
- * - 单条 HTTP 流连续接收 NNF2 关键帧 / 局部脏矩形 / 0字节光标同步包，三缓冲无缝合成
- * - 独立控制 WebSocket (/ws-control & /ws/control) 原子下发鼠标/键盘/画质FPS指令，HTTP 自动兜底
+ * 原生高速二进制流 (NNF2 增量脏矩形 / NNF3 H.264 硬件流) + 物理网卡直连 + 持久控制 WebSocket 引擎：
+ * - 彻底绕过 VPN (tun0) 与系统代理，走物理 Wi-Fi / 蜂窝网卡直连；
+ * - 支持网络瞬断 / Wi-Fi↔5G 切换时的指数退避自动重连、自动重新探测选路，通道恢复后自动发送 PLI 请求关键帧；
+ * - sessionGen 代次隔离 + OkHttp Call 取消 + 三缓冲 Bitmap 回收，杜绝重启/退出泄漏。
  */
 public class NativeFrameStreamEngine {
+
+    public enum ConnState {
+        CONNECTING,
+        CONNECTED,
+        RECONNECTING
+    }
 
     public interface Listener {
         void onFrame(Bitmap bmp, int srcW, int srcH, int seq, String cursorShape);
@@ -46,6 +54,8 @@ public class NativeFrameStreamEngine {
         void onRouteFallback(String newBaseUrl);
         default void onImeEvent(boolean open, float ny, float nh, int seq, String reason) {}
         default void onHardwareVideoActive(boolean active, int srcW, int srcH) {}
+        default void onConnectionStateChanged(ConnState state, int attempt, long nextRetryMs, String reason) {}
+        default void onNeedRouteReprobe(int attempt) {}
     }
 
     private static final class RawNnf2Job {
@@ -67,6 +77,11 @@ public class NativeFrameStreamEngine {
     private static final int FLAG_DELTA = 0x04;
     private static final MediaType JSON_MT = MediaType.parse("application/json; charset=utf-8");
 
+    private static final long HEARTBEAT_STALL_MS = 4800L;
+    private static final long CLOUD_COOLDOWN_AFTER_DROP_MS = 15_000L;
+    private static final long P2P_REPROMOTE_STABLE_MS = 2_500L;
+    private static final int P2P_REPROMOTE_MIN_PONGS = 4;
+
     private static final String[] CURSOR_NAMES = {
             "arrow", "ibeam", "wait", "cross", "up_arrow",
             "size_nwse", "size_nesw", "size_we", "size_ns", "size_all",
@@ -75,8 +90,11 @@ public class NativeFrameStreamEngine {
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final AtomicBoolean running = new AtomicBoolean(false);
+    private final AtomicInteger sessionGen = new AtomicInteger(0);
+    private final AtomicBoolean paused = new AtomicBoolean(false);
     private final AtomicBoolean reconnectRequested = new AtomicBoolean(false);
     private final AtomicInteger consecutiveStreamErr = new AtomicInteger(0);
+    private final AtomicInteger reconnectAttempt = new AtomicInteger(0);
     private final AtomicInteger decodedFramesInWindow = new AtomicInteger(0);
     private final AtomicInteger unchangedInWindow = new AtomicInteger(0);
     private final byte[] decodeTempBuf = new byte[64 * 1024];
@@ -91,26 +109,22 @@ public class NativeFrameStreamEngine {
     private volatile int maxWidth = 1280;
     private volatile int quality = 66;
     private volatile int targetFps = 60;
-    /** 画质档位对应的目标码率（kbps），随 stream_cfg 发给主机；0 = 主机按 quality 自选。 */
     private volatile int bitrateKbps = 0;
-    /** 最近一帧实际编码高度（用于 HUD 显示 1440P / 720P）。 */
     private volatile int lastEncH = 0;
-
-    public int getEncodedHeight() { return lastEncH; }
-
-    public void setTargetBitrateKbps(int kbps) {
-        this.bitrateKbps = Math.max(0, kbps);
-    }
-
-    public void setSecureControl(boolean enabled) {
-        udpP2P.setSecureControl(enabled);
-    }
     private volatile int lastSrcW = 2560;
     private volatile int lastSrcH = 1440;
     private volatile int lastRttMs = 30;
     private volatile String lastCursorShape = "arrow";
 
-    // Triple-buffer composite state (only written by stream worker thread)
+    // Connection & backoff state
+    private volatile ConnState connState = ConnState.CONNECTING;
+    private volatile boolean everConnected = false;
+    private volatile long lastDataActivityMs = 0L;
+    private volatile long lastReprobeDispatchMs = 0L;
+    private volatile long nextWsRetryMs = 0L;
+    private final AtomicInteger wsRetryCount = new AtomicInteger(0);
+
+    // Triple-buffer composite state
     private final Bitmap[] ringBufs = new Bitmap[3];
     private int ringHead = 0;
     private int compW = 0, compH = 0;
@@ -127,6 +141,7 @@ public class NativeFrameStreamEngine {
     private volatile WebSocket activeWs = null;
     private volatile boolean wsReady = false;
     private volatile String wsTargetBase = "";
+    private volatile Call activeStreamCall = null;
     private volatile Response activeStreamResp = null;
 
     private final UdpP2PClient udpP2P = new UdpP2PClient();
@@ -136,13 +151,61 @@ public class NativeFrameStreamEngine {
     private volatile boolean p2pLockedRoute = false;
     private volatile long cloudCooldownUntilMs = 0L;
     private volatile boolean hardwareVideoShown = false;
-    private final AtomicBoolean switchedNoticePending = new AtomicBoolean(false);
     private final BlockingQueue<RawNnf2Job> udpDecodeQueue = new LinkedBlockingQueue<>();
     private final AtomicInteger lastImeSeq = new AtomicInteger(-1);
 
-    private static final long CLOUD_COOLDOWN_AFTER_DROP_MS = 15_000L;
-    private static final long P2P_REPROMOTE_STABLE_MS = 2_500L;
-    private static final int P2P_REPROMOTE_MIN_PONGS = 4;
+    private Thread udpDecodeThread;
+    private Thread streamThread;
+    private Thread controlThread;
+    private Thread moveThread;
+    private Thread statsThread;
+
+    /** 指数退避计算（纯函数，支持单元测试）：1s -> 2s -> 4s -> 8s -> 15s 上限。 */
+    public static long computeBackoffMs(int attempt) {
+        if (attempt <= 1) return 1000L;
+        int shift = Math.min(4, attempt - 1);
+        long delay = 1000L << shift;
+        return Math.min(15_000L, delay);
+    }
+
+    public int getEncodedHeight() { return lastEncH; }
+    public int getLastSrcWidth() { return lastSrcW; }
+    public int getLastSrcHeight() { return lastSrcH; }
+    public float getDecodeMs() { return h264Decoder.getLastDecodeMs(); }
+    public int getFecCount() { return udpP2P.getFecRecoveredCount(); }
+    public int getNackCount() { return udpP2P.getNackSentCount(); }
+    public ConnState getConnState() { return connState; }
+
+    /** HUD 传输方式标签：UDP-P2P(LAN) / UDP-P2P / HTTP/WS(LAN) / Relay/WS。 */
+    public String getTransportSummary() {
+        if (p2pLockedRoute && udpP2P.isConnected()) {
+            return udpP2P.isActiveLan() ? "UDP-P2P(LAN)" : "UDP-P2P";
+        }
+        String host = PhysicalNetHelper.extractHost(activeBaseUrl);
+        if (PhysicalNetHelper.isPrivateLanHost(host) || PhysicalNetHelper.isLoopbackHost(host)) {
+            return wsReady ? "LAN/WS" : "LAN/HTTP";
+        }
+        return wsReady ? "Relay/WS" : "Relay/HTTP";
+    }
+
+    /** HUD 加密状态标签：AES-GCM / TLS / 明文。 */
+    public String getEncryptionSummary() {
+        if (p2pLockedRoute && udpP2P.isConnected()) {
+            return udpP2P.isSecureControlActive() ? "AES-GCM" : "明文UDP";
+        }
+        if (activeBaseUrl != null && activeBaseUrl.startsWith("https://")) {
+            return "TLS";
+        }
+        return udpP2P.isSecureControlActive() ? "AES-GCM" : "局域网明文";
+    }
+
+    public void setTargetBitrateKbps(int kbps) {
+        this.bitrateKbps = Math.max(0, kbps);
+    }
+
+    public void setSecureControl(boolean enabled) {
+        udpP2P.setSecureControl(enabled);
+    }
 
     public void attachH264Surface(Surface surface) {
         h264Decoder.attachSurface(surface);
@@ -155,6 +218,77 @@ public class NativeFrameStreamEngine {
     public void detachH264Surface() {
         h264Decoder.detachSurface();
         hardwareVideoShown = false;
+    }
+
+    /** 切后台非 PiP 时暂停拉流，切回前台时立即恢复并发送 PLI 请求关键帧。 */
+    public void setPaused(boolean isPaused) {
+        boolean prev = paused.getAndSet(isPaused);
+        if (prev == isPaused || !running.get()) return;
+        if (isPaused) {
+            udpP2P.setStreamWanted(false);
+            closeStreamRespQuiet();
+        } else {
+            lastDataActivityMs = System.currentTimeMillis();
+            if (udpP2P.isConnected()) {
+                udpP2P.setStreamWanted(true);
+                udpP2P.requestKeyframe();
+            } else {
+                reconnectRequested.set(true);
+                closeStreamRespQuiet();
+            }
+        }
+    }
+
+    /** 外部检测到网络切换（Wi-Fi↔5G）或用户点击重试时，立即重置退避并重新探测选路。 */
+    public void triggerImmediateReconnect(String reason) {
+        if (!running.get()) return;
+        PhysicalNetHelper.onNetworkChanged();
+        reconnectAttempt.set(0);
+        wsRetryCount.set(0);
+        nextWsRetryMs = 0L;
+        lastReprobeDispatchMs = 0L;
+        p2pLockedRoute = false;
+        cloudCooldownUntilMs = 0L;
+        reconnectRequested.set(true);
+        closeStreamRespQuiet();
+        closeWsQuiet();
+        udpP2P.notifyNetworkChanged();
+        enterReconnecting(reason == null ? "网络切换" : reason, true);
+    }
+
+    /** 重探选路成功后热更新主备地址，切回通道后自动发送 PLI 恢复画面。 */
+    public void updateEndpoints(String newPrimaryUrl, String newRelayUrl) {
+        if (!running.get()) return;
+        String np = normalize(newPrimaryUrl);
+        String nr = normalize(newRelayUrl);
+        if (!np.isEmpty()) this.primaryBaseUrl = np;
+        if (!nr.isEmpty()) this.fallbackRelayUrl = nr;
+        String target = !this.primaryBaseUrl.isEmpty() ? this.primaryBaseUrl : this.fallbackRelayUrl;
+        if (target.isEmpty()) return;
+
+        boolean changed = !target.equals(this.activeBaseUrl);
+        this.activeBaseUrl = target;
+        String sig = !this.fallbackRelayUrl.isEmpty() ? this.fallbackRelayUrl : this.activeBaseUrl;
+        udpP2P.updateSignalBaseUrl(sig);
+        if (changed) {
+            consecutiveStreamErr.set(0);
+            wsRetryCount.set(0);
+            nextWsRetryMs = 0L;
+            closeWsQuiet();
+            reconnectRequested.set(true);
+            closeStreamRespQuiet();
+            udpP2P.notifyNetworkChanged();
+        } else if (udpP2P.isConnected()) {
+            udpP2P.requestKeyframe();
+        }
+    }
+
+    public void requestKeyframe() {
+        if (!running.get()) return;
+        if (udpP2P.isConnected()) {
+            udpP2P.requestKeyframe();
+        }
+        sendStreamConfigInternal();
     }
 
     public synchronized void start(String primaryUrl, String relayUrl, String authToken,
@@ -171,9 +305,13 @@ public class NativeFrameStreamEngine {
         this.listener = cb;
 
         consecutiveStreamErr.set(0);
+        reconnectAttempt.set(0);
+        wsRetryCount.set(0);
+        nextWsRetryMs = 0L;
         decodedFramesInWindow.set(0);
         unchangedInWindow.set(0);
         reconnectRequested.set(false);
+        paused.set(false);
         controlQueue.clear();
         udpDecodeQueue.clear();
         lastImeSeq.set(-1);
@@ -182,17 +320,23 @@ public class NativeFrameStreamEngine {
         p2pLockedRoute = false;
         cloudCooldownUntilMs = 0L;
         hardwareVideoShown = false;
-        switchedNoticePending.set(true);
+        everConnected = false;
+        connState = ConnState.CONNECTING;
+        lastDataActivityMs = System.currentTimeMillis();
+        lastReprobeDispatchMs = 0L;
+
+        final int gen = sessionGen.incrementAndGet();
         running.set(true);
 
         h264Decoder.start(new H264HardwareDecoder.Callback() {
             @Override
             public void onFrameRendered(int srcW, int srcH, int frameW, int frameH, String cursorShape) {
-                if (!running.get()) return;
+                if (!isSessionAlive(gen)) return;
                 lastSrcW = srcW;
                 lastSrcH = srcH;
                 lastEncH = frameH;
                 decodedFramesInWindow.incrementAndGet();
+                markChannelHealthy();
                 boolean newlyActive = !hardwareVideoShown;
                 hardwareVideoShown = true;
                 boolean curChanged = cursorShape != null && !cursorShape.equals(lastCursorShape);
@@ -202,7 +346,7 @@ public class NativeFrameStreamEngine {
                     final String fcur = lastCursorShape;
                     final int fw = srcW, fh = srcH;
                     ui.post(() -> {
-                        if (!running.get()) return;
+                        if (!isSessionAlive(gen)) return;
                         if (newlyActive) lcb.onHardwareVideoActive(true, fw, fh);
                         if (curChanged) lcb.onCursor(fcur);
                     });
@@ -211,7 +355,7 @@ public class NativeFrameStreamEngine {
 
             @Override
             public void onNeedKeyframe() {
-                if (running.get() && udpP2P.isConnected()) {
+                if (isSessionAlive(gen) && udpP2P.isConnected()) {
                     udpP2P.requestKeyframe();
                 }
             }
@@ -225,23 +369,116 @@ public class NativeFrameStreamEngine {
             return wsReady && ws != null && ws.send(offerMsg.toString());
         }, this::enqueueUdpNnf2Packet);
 
-        new Thread(this::udpDecodeLoop, "NN-FrameDecoder").start();
-        new Thread(this::streamWorkerLoop, "NN-BinStream").start();
-        new Thread(this::controlSenderLoop, "NN-CtrlSender").start();
-        new Thread(this::moveSenderLoop, "NN-MoveSender").start();
-        new Thread(this::wsKeepAliveAndStatsLoop, "NN-CtrlStats").start();
+        udpDecodeThread = new Thread(() -> udpDecodeLoop(gen), "NN-FrameDecoder-" + gen);
+        streamThread = new Thread(() -> streamWorkerLoop(gen), "NN-BinStream-" + gen);
+        controlThread = new Thread(() -> controlSenderLoop(gen), "NN-CtrlSender-" + gen);
+        moveThread = new Thread(() -> moveSenderLoop(gen), "NN-MoveSender-" + gen);
+        statsThread = new Thread(() -> wsKeepAliveAndStatsLoop(gen), "NN-CtrlStats-" + gen);
+
+        udpDecodeThread.start();
+        streamThread.start();
+        controlThread.start();
+        moveThread.start();
+        statsThread.start();
     }
 
     public synchronized void stop() {
+        sessionGen.incrementAndGet();
         running.set(false);
+        paused.set(false);
         p2pLockedRoute = false;
         hardwareVideoShown = false;
+        listener = null;
+        ui.removeCallbacksAndMessages(null);
+
         h264Decoder.stop();
         udpP2P.stop();
         controlQueue.clear();
         udpDecodeQueue.clear();
         closeStreamRespQuiet();
         closeWsQuiet();
+
+        interruptQuiet(udpDecodeThread);
+        interruptQuiet(streamThread);
+        interruptQuiet(controlThread);
+        interruptQuiet(moveThread);
+        interruptQuiet(statsThread);
+        udpDecodeThread = null;
+        streamThread = null;
+        controlThread = null;
+        moveThread = null;
+        statsThread = null;
+
+        synchronized (compositeLock) {
+            frontBmp = null;
+            compW = 0;
+            compH = 0;
+            for (int i = 0; i < ringBufs.length; i++) {
+                Bitmap b = ringBufs[i];
+                ringBufs[i] = null;
+                if (b != null && !b.isRecycled()) {
+                    try { b.recycle(); } catch (Exception ignored) {}
+                }
+            }
+        }
+    }
+
+    private static void interruptQuiet(Thread t) {
+        if (t != null) {
+            try { t.interrupt(); } catch (Exception ignored) {}
+        }
+    }
+
+    private boolean isSessionAlive(int gen) {
+        return running.get() && sessionGen.get() == gen;
+    }
+
+    private void markChannelHealthy() {
+        lastDataActivityMs = System.currentTimeMillis();
+        everConnected = true;
+        boolean wasReconnecting = (connState != ConnState.CONNECTED);
+        if (wasReconnecting) {
+            connState = ConnState.CONNECTED;
+            reconnectAttempt.set(0);
+            wsRetryCount.set(0);
+            nextWsRetryMs = 0L;
+            if (udpP2P.isConnected()) {
+                udpP2P.requestKeyframe();
+            }
+            notifyConnState(ConnState.CONNECTED, 0, 0L, "已恢复");
+        }
+    }
+
+    private void enterReconnecting(String reason, boolean immediateReprobe) {
+        if (!running.get() || paused.get()) return;
+        int attempt = reconnectAttempt.incrementAndGet();
+        long backoff = computeBackoffMs(attempt);
+        connState = ConnState.RECONNECTING;
+        notifyConnState(ConnState.RECONNECTING, attempt, backoff, reason);
+
+        long now = System.currentTimeMillis();
+        if (immediateReprobe || (now - lastReprobeDispatchMs) >= Math.max(2500L, backoff)) {
+            lastReprobeDispatchMs = now;
+            final Listener cb = listener;
+            final int gen = sessionGen.get();
+            if (cb != null) {
+                ui.post(() -> {
+                    if (isSessionAlive(gen)) cb.onNeedRouteReprobe(attempt);
+                });
+            }
+        }
+    }
+
+    private void notifyConnState(ConnState st, int attempt, long nextRetryMs, String reason) {
+        final Listener cb = listener;
+        final int gen = sessionGen.get();
+        if (cb != null) {
+            ui.post(() -> {
+                if (isSessionAlive(gen)) {
+                    cb.onConnectionStateChanged(st, attempt, nextRetryMs, reason);
+                }
+            });
+        }
     }
 
     public void updateStreamConfig(int dispIdx, int mw, int q, int fps) {
@@ -249,7 +486,13 @@ public class NativeFrameStreamEngine {
         this.maxWidth = Math.max(480, Math.min(2560, mw)) & ~1;
         this.quality = Math.max(30, Math.min(95, q));
         this.targetFps = Math.max(10, Math.min(144, fps));
+        if (!sendStreamConfigInternal()) {
+            reconnectRequested.set(true);
+            closeStreamRespQuiet();
+        }
+    }
 
+    private boolean sendStreamConfigInternal() {
         try {
             JSONObject cfgMsg = new JSONObject();
             cfgMsg.put("t", "stream_cfg");
@@ -261,28 +504,19 @@ public class NativeFrameStreamEngine {
             if (udpP2P.isConnected()) {
                 controlQueue.offer(cfgMsg);
                 udpP2P.requestKeyframe();
-                return;
+                return true;
             }
             if (wsReady && activeWs != null) {
                 controlQueue.offer(cfgMsg);
-                return;
+                return true;
             }
         } catch (Exception ignored) {}
-        reconnectRequested.set(true);
-        closeStreamRespQuiet();
+        return false;
     }
 
-    public String getActiveBaseUrl() {
-        return activeBaseUrl;
-    }
-
-    public boolean isControlWsReady() {
-        return wsReady;
-    }
-
-    public boolean isControlReady() {
-        return running.get() && (wsReady || udpP2P.isConnected());
-    }
+    public String getActiveBaseUrl() { return activeBaseUrl; }
+    public boolean isControlWsReady() { return wsReady; }
+    public boolean isControlReady() { return running.get() && (wsReady || udpP2P.isConnected()); }
 
     public void sendMouseAbs(float nx, float ny) {
         synchronized (moveLock) {
@@ -328,11 +562,8 @@ public class NativeFrameStreamEngine {
         } catch (Exception ignored) {}
     }
 
-    public void sendWheel(int dy) {
-        sendWheel(0, dy);
-    }
+    public void sendWheel(int dy) { sendWheel(0, dy); }
 
-    /** dx：水平滚轮（正 = 向右），dy：垂直滚轮（正 = 向上），单位同 Windows WHEEL_DELTA。 */
     public void sendWheel(int dx, int dy) {
         try {
             JSONObject obj = new JSONObject();
@@ -376,15 +607,17 @@ public class NativeFrameStreamEngine {
         } catch (Exception ignored) {}
     }
 
-    private void streamWorkerLoop() {
-        while (running.get()) {
-            if (isUdpStreamHealthy()) {
+    private void streamWorkerLoop(int gen) {
+        int streamFailStreak = 0;
+        while (isSessionAlive(gen)) {
+            if (paused.get() || isUdpStreamHealthy()) {
+                streamFailStreak = 0;
                 sleepQuiet(150);
                 continue;
             }
             String base = activeBaseUrl;
             if (base.isEmpty()) {
-                sleepQuiet(100);
+                sleepQuiet(250);
                 continue;
             }
             reconnectRequested.set(false);
@@ -401,24 +634,32 @@ public class NativeFrameStreamEngine {
                         .get()
                         .build();
 
-                try (Response resp = cli.newCall(req).execute()) {
+                Call call = cli.newCall(req);
+                activeStreamCall = call;
+                try (Response resp = call.execute()) {
                     activeStreamResp = resp;
                     int code = resp.code();
                     if (code == 404) {
-                        pullLegacyPreviewLoop(base);
+                        pullLegacyPreviewLoop(base, gen);
                         continue;
                     }
                     ResponseBody body = resp.body();
                     if (code != 200 || body == null) {
+                        streamFailStreak++;
                         recordFailureAndMaybeFallback(base);
-                        sleepQuiet(120);
+                        if (streamFailStreak >= 2) {
+                            enterReconnecting("流通道响应 " + code, false);
+                        }
+                        sleepQuiet(computeBackoffMs(streamFailStreak));
                         continue;
                     }
+                    streamFailStreak = 0;
                     consecutiveStreamErr.set(0);
+                    markChannelHealthy();
                     InputStream rawIs = body.byteStream();
                     DataInputStream dis = new DataInputStream(new BufferedInputStream(rawIs, 65536));
                     byte[] magic = new byte[4];
-                    while (running.get() && !reconnectRequested.get() && !isUdpStreamHealthy()) {
+                    while (isSessionAlive(gen) && !paused.get() && !reconnectRequested.get() && !isUdpStreamHealthy()) {
                         dis.readFully(magic);
                         if (magic[0] != 'N' || magic[1] != 'N' || magic[2] != 'F' || magic[3] != '2') {
                             break;
@@ -441,16 +682,21 @@ public class NativeFrameStreamEngine {
                         if (payloadLen > 0) {
                             dis.readFully(payload);
                         }
-                        processNnf2Fields(seq, origW, origH, frameW, frameH, patchX, patchY,
+                        processNnf2Fields(gen, seq, origW, origH, frameW, frameH, patchX, patchY,
                                 cursorId, flags, payload, 0, payloadLen);
                     }
                 } finally {
                     activeStreamResp = null;
+                    activeStreamCall = null;
                 }
             } catch (Exception e) {
-                if (running.get() && !reconnectRequested.get() && !isUdpStreamHealthy()) {
+                if (isSessionAlive(gen) && !paused.get() && !reconnectRequested.get() && !isUdpStreamHealthy()) {
+                    streamFailStreak++;
                     recordFailureAndMaybeFallback(base);
-                    sleepQuiet(120);
+                    if (streamFailStreak >= 2 || everConnected) {
+                        enterReconnecting("网络波动", false);
+                    }
+                    sleepQuiet(computeBackoffMs(streamFailStreak));
                 }
             }
         }
@@ -460,7 +706,6 @@ public class NativeFrameStreamEngine {
         long now = System.currentTimeMillis();
         boolean udpConn = udpP2P.isConnected();
         if (p2pLockedRoute) {
-            // Stay firmly locked on P2P until full 9s keepalive timeout; never bounce on idle or 1s jitter!
             if (!udpConn) {
                 p2pLockedRoute = false;
                 cloudCooldownUntilMs = now + CLOUD_COOLDOWN_AFTER_DROP_MS;
@@ -468,16 +713,20 @@ public class NativeFrameStreamEngine {
                 if (hardwareVideoShown) {
                     hardwareVideoShown = false;
                     Listener cb = listener;
+                    final int gen = sessionGen.get();
                     if (cb != null) {
                         ui.post(() -> {
-                            if (running.get()) cb.onHardwareVideoActive(false, lastSrcW, lastSrcH);
+                            if (isSessionAlive(gen)) cb.onHardwareVideoActive(false, lastSrcW, lastSrcH);
                         });
                     }
                 }
+                // UDP 突然断流时提示重连/平滑切回备用流
+                if (everConnected && !paused.get()) {
+                    enterReconnecting("P2P 通道中断，正在重连", false);
+                }
             }
         } else {
-            // On cloud fallback: enforce 15s cooldown after a real drop, then require >=2.5s & >=4 pongs
-            if (udpConn) {
+            if (udpConn && !paused.get()) {
                 boolean initialConnect = (cloudCooldownUntilMs == 0L);
                 boolean cooldownPassed = (now >= cloudCooldownUntilMs);
                 long connAge = udpP2P.getConnectedSinceMs() > 0L ? (now - udpP2P.getConnectedSinceMs()) : 0L;
@@ -488,7 +737,8 @@ public class NativeFrameStreamEngine {
                     p2pLockedRoute = true;
                     udpP2P.setStreamWanted(true);
                     udpP2P.requestKeyframe();
-                    if (activeStreamResp != null) {
+                    markChannelHealthy();
+                    if (activeStreamResp != null || activeStreamCall != null) {
                         closeStreamRespQuiet();
                     }
                 }
@@ -502,21 +752,18 @@ public class NativeFrameStreamEngine {
     }
 
     private void enqueueUdpNnf2Packet(byte[] pkt, int off, int len) {
-        if (!running.get() || pkt == null || len < 26 || off < 0 || off + len > pkt.length) return;
+        if (!running.get() || paused.get() || pkt == null || len < 26 || off < 0 || off + len > pkt.length) return;
         boolean isNnf3 = (pkt[off] == 'N' && pkt[off + 1] == 'N' && pkt[off + 2] == 'F' && pkt[off + 3] == '3');
         boolean isNnf2 = (!isNnf3 && pkt[off] == 'N' && pkt[off + 1] == 'N' && pkt[off + 2] == 'F' && pkt[off + 3] == '2');
-        if (!isNnf3 && !isNnf2) {
-            return;
-        }
+        if (!isNnf3 && !isNnf2) return;
+
         lastUdpFrameMs = System.currentTimeMillis();
         evaluateTransportRoute();
-        if (!p2pLockedRoute) {
-            // In cloud cooldown window; ignore stray UDP frames until stable re-promotion
-            return;
-        }
-        if (activeStreamResp != null) {
+        if (!p2pLockedRoute) return;
+        if (activeStreamResp != null || activeStreamCall != null) {
             closeStreamRespQuiet();
         }
+        markChannelHealthy();
 
         if (isNnf3) {
             ByteBuffer bb = ByteBuffer.wrap(pkt, off, len).order(ByteOrder.BIG_ENDIAN);
@@ -538,9 +785,10 @@ public class NativeFrameStreamEngine {
                 if (!cursorShape.equals(lastCursorShape)) {
                     lastCursorShape = cursorShape;
                     Listener cb = listener;
+                    final int gen = sessionGen.get();
                     if (cb != null) {
                         ui.post(() -> {
-                            if (running.get()) cb.onCursor(cursorShape);
+                            if (isSessionAlive(gen)) cb.onCursor(cursorShape);
                         });
                     }
                 }
@@ -561,7 +809,6 @@ public class NativeFrameStreamEngine {
         }
 
         int flags = pkt[off + 21] & 0xFF;
-        // Zero-copy when caller gave an owned assembled buffer; copy only when single-frag reused recv buf
         byte[] owned;
         int ownedOff;
         if (off == 0 && len == pkt.length) {
@@ -582,13 +829,14 @@ public class NativeFrameStreamEngine {
         udpDecodeQueue.offer(new RawNnf2Job(owned, ownedOff, len, flags == FLAG_KEYFRAME));
     }
 
-    private void udpDecodeLoop() {
-        while (running.get()) {
+    private void udpDecodeLoop(int gen) {
+        while (isSessionAlive(gen)) {
             try {
-                RawNnf2Job job = udpDecodeQueue.poll(150, java.util.concurrent.TimeUnit.MILLISECONDS);
-                if (job == null || !running.get()) continue;
-                handleUdpNnf2Packet(job.data, job.offset, job.length);
+                RawNnf2Job job = udpDecodeQueue.poll(150, TimeUnit.MILLISECONDS);
+                if (job == null || !isSessionAlive(gen)) continue;
+                handleUdpNnf2Packet(gen, job.data, job.offset, job.length);
             } catch (InterruptedException ignored) {
+                if (!isSessionAlive(gen)) break;
             } catch (Exception ignored) {}
         }
     }
@@ -606,7 +854,6 @@ public class NativeFrameStreamEngine {
         int seq = ime.optInt("seq", 0);
         if (seq <= 0) return;
         int prev = lastImeSeq.get();
-        // Allow reset if HostAgent restarted (seq dropped back below prev)
         if (seq == prev) return;
         if (seq < prev && (prev - seq) < 1000) return;
         if (!lastImeSeq.compareAndSet(prev, seq)) return;
@@ -615,18 +862,17 @@ public class NativeFrameStreamEngine {
         float nh = (float) ime.optDouble("nh", 0.06);
         String reason = ime.optString("reason", "");
         Listener cb = listener;
+        final int gen = sessionGen.get();
         if (cb != null) {
             ui.post(() -> {
-                if (running.get()) cb.onImeEvent(open, ny, nh, seq, reason);
+                if (isSessionAlive(gen)) cb.onImeEvent(open, ny, nh, seq, reason);
             });
         }
     }
 
-    private void handleUdpNnf2Packet(byte[] pkt, int off, int len) {
-        if (!running.get() || pkt == null || len < 26 || off < 0 || off + len > pkt.length) return;
-        if (pkt[off] != 'N' || pkt[off + 1] != 'N' || pkt[off + 2] != 'F' || pkt[off + 3] != '2') {
-            return;
-        }
+    private void handleUdpNnf2Packet(int gen, byte[] pkt, int off, int len) {
+        if (!isSessionAlive(gen) || pkt == null || len < 26 || off < 0 || off + len > pkt.length) return;
+        if (pkt[off] != 'N' || pkt[off + 1] != 'N' || pkt[off + 2] != 'F' || pkt[off + 3] != '2') return;
         ByteBuffer bb = ByteBuffer.wrap(pkt, off, len).order(ByteOrder.BIG_ENDIAN);
         int seq = bb.getInt(off + 4);
         int origW = bb.getShort(off + 8) & 0xFFFF;
@@ -641,18 +887,22 @@ public class NativeFrameStreamEngine {
         if (payloadLen < 0 || 26 + payloadLen > len) return;
 
         lastUdpFrameMs = System.currentTimeMillis();
-        if (activeStreamResp != null) {
+        if (activeStreamResp != null || activeStreamCall != null) {
             closeStreamRespQuiet();
         }
-        processNnf2Fields(seq, origW, origH, frameW, frameH, patchX, patchY,
+        processNnf2Fields(gen, seq, origW, origH, frameW, frameH, patchX, patchY,
                 cursorId, flags, pkt, off + 26, payloadLen);
     }
 
-    private void processNnf2Fields(int seq, int origW, int origH, int frameW, int frameH,
+    private void processNnf2Fields(int gen, int seq, int origW, int origH, int frameW, int frameH,
                                    int patchX, int patchY, int cursorId, int flags,
                                    byte[] payload, int payloadOff, int payloadLen) {
+        if (!isSessionAlive(gen)) return;
         lastSrcW = origW;
         lastSrcH = origH;
+        if (frameH > 0) lastEncH = frameH;
+        markChannelHealthy();
+
         String cursorShape = (cursorId >= 0 && cursorId < CURSOR_NAMES.length)
                 ? CURSOR_NAMES[cursorId] : "arrow";
 
@@ -663,7 +913,7 @@ public class NativeFrameStreamEngine {
                 Listener cb = listener;
                 if (cb != null) {
                     ui.post(() -> {
-                        if (running.get()) cb.onCursor(cursorShape);
+                        if (isSessionAlive(gen)) cb.onCursor(cursorShape);
                     });
                 }
             }
@@ -678,6 +928,10 @@ public class NativeFrameStreamEngine {
 
         Bitmap ready;
         synchronized (compositeLock) {
+            if (!isSessionAlive(gen)) {
+                decoded.recycle();
+                return;
+            }
             ready = compositeFrame(decoded, frameW, frameH, patchX, patchY, flags == FLAG_KEYFRAME);
         }
         decoded.recycle();
@@ -691,7 +945,7 @@ public class NativeFrameStreamEngine {
             final String fcur = cursorShape;
             if (cb != null) {
                 ui.post(() -> {
-                    if (!running.get()) return;
+                    if (!isSessionAlive(gen) || ready.isRecycled()) return;
                     if (needHideHw) cb.onHardwareVideoActive(false, fw, fh);
                     cb.onFrame(ready, fw, fh, fseq, fcur);
                 });
@@ -701,19 +955,22 @@ public class NativeFrameStreamEngine {
 
     private Bitmap compositeFrame(Bitmap decoded, int frameW, int frameH, int patchX, int patchY, boolean isKeyFrame) {
         if (frameW <= 0 || frameH <= 0) return null;
-        if (frameW != compW || frameH != compH || ringBufs[0] == null) {
-            compW = frameW;
-            compH = frameH;
+        if (frameW != compW || frameH != compH || ringBufs[0] == null || ringBufs[0].isRecycled()) {
             for (int i = 0; i < 3; i++) {
+                if (ringBufs[i] != null && !ringBufs[i].isRecycled()) {
+                    try { ringBufs[i].recycle(); } catch (Exception ignored) {}
+                }
                 ringBufs[i] = Bitmap.createBitmap(frameW, frameH, Bitmap.Config.RGB_565);
             }
+            compW = frameW;
+            compH = frameH;
             frontBmp = null;
             ringHead = 0;
         }
         ringHead = (ringHead + 1) % 3;
         Bitmap back = ringBufs[ringHead];
         Canvas c = new Canvas(back);
-        if (!isKeyFrame && frontBmp != null) {
+        if (!isKeyFrame && frontBmp != null && !frontBmp.isRecycled()) {
             c.drawBitmap(frontBmp, 0f, 0f, null);
         }
         c.drawBitmap(decoded, patchX, patchY, null);
@@ -721,9 +978,9 @@ public class NativeFrameStreamEngine {
         return back;
     }
 
-    private void pullLegacyPreviewLoop(String base) {
+    private void pullLegacyPreviewLoop(String base, int gen) {
         int seq = 0;
-        while (running.get() && !reconnectRequested.get() && base.equals(activeBaseUrl)) {
+        while (isSessionAlive(gen) && !paused.get() && !reconnectRequested.get() && base.equals(activeBaseUrl)) {
             long t0 = System.nanoTime();
             try {
                 OkHttpClient cli = PhysicalNetHelper.getStreamClientForUrl(base);
@@ -733,12 +990,15 @@ public class NativeFrameStreamEngine {
                         .header("X-NN-Token", token)
                         .get()
                         .build();
-                try (Response r = cli.newCall(req).execute()) {
+                Call call = cli.newCall(req);
+                activeStreamCall = call;
+                try (Response r = call.execute()) {
                     if (!r.isSuccessful() || r.body() == null) {
-                        sleepQuiet(80);
+                        sleepQuiet(200);
                         continue;
                     }
                     lastRttMs = (int) Math.max(1, (System.nanoTime() - t0) / 1_000_000L);
+                    markChannelHealthy();
                     byte[] bytes = r.body().bytes();
                     String sHdr = r.header("X-NN-Seq");
                     if (sHdr != null) seq = Integer.parseInt(sHdr.trim());
@@ -758,21 +1018,28 @@ public class NativeFrameStreamEngine {
                         final String fcur = cur;
                         if (cb != null) {
                             ui.post(() -> {
-                                if (running.get()) cb.onFrame(bmp, ow, oh, fseq, fcur);
+                                if (isSessionAlive(gen)) cb.onFrame(bmp, ow, oh, fseq, fcur);
                             });
                         }
                     }
+                } finally {
+                    activeStreamCall = null;
                 }
             } catch (Exception e) {
-                sleepQuiet(100);
+                sleepQuiet(250);
             }
         }
     }
 
-    private void ensureControlWs() {
+    private void ensureControlWs(int gen) {
+        if (!isSessionAlive(gen)) return;
         String base = activeBaseUrl;
         if (base.isEmpty()) return;
+        long now = System.currentTimeMillis();
+        if (now < nextWsRetryMs) return;
+
         synchronized (wsLock) {
+            if (!isSessionAlive(gen)) return;
             if (activeWs != null && base.equals(wsTargetBase)) return;
             closeWsQuiet();
             wsTargetBase = base;
@@ -788,8 +1055,14 @@ public class NativeFrameStreamEngine {
                 Request req = new Request.Builder().url(wsUrl).build();
                 activeWs = cli.newWebSocket(req, new WebSocketListener() {
                     @Override public void onOpen(WebSocket webSocket, Response response) {
+                        if (!isSessionAlive(gen)) {
+                            try { webSocket.close(1000, "stale"); } catch (Exception ignored) {}
+                            return;
+                        }
                         wsReady = true;
-                        // Sync current stream config immediately once connected
+                        wsRetryCount.set(0);
+                        nextWsRetryMs = 0L;
+                        markChannelHealthy();
                         try {
                             JSONObject cfgMsg = new JSONObject();
                             cfgMsg.put("t", "stream_cfg");
@@ -803,6 +1076,7 @@ public class NativeFrameStreamEngine {
                     }
 
                     @Override public void onMessage(WebSocket webSocket, String text) {
+                        if (!isSessionAlive(gen)) return;
                         try {
                             JSONObject resp = new JSONObject(text);
                             String rt = resp.optString("t");
@@ -812,6 +1086,7 @@ public class NativeFrameStreamEngine {
                                     long rtt = Math.max(1L, (System.nanoTime() - sentNs) / 1_000_000L);
                                     lastRttMs = (int) Math.min(999L, rtt);
                                 }
+                                markChannelHealthy();
                                 JSONObject imeObj = resp.optJSONObject("ime");
                                 if (imeObj != null) dispatchImeObject(imeObj);
                             } else if ("p2p_answer".equals(rt)) {
@@ -823,31 +1098,40 @@ public class NativeFrameStreamEngine {
                     }
 
                     @Override public void onFailure(WebSocket webSocket, Throwable t, Response response) {
-                        wsReady = false;
                         synchronized (wsLock) {
-                            if (activeWs == webSocket) activeWs = null;
+                            if (activeWs == webSocket) {
+                                wsReady = false;
+                                activeWs = null;
+                                int retries = wsRetryCount.incrementAndGet();
+                                nextWsRetryMs = System.currentTimeMillis() + computeBackoffMs(retries);
+                            }
                         }
                     }
 
                     @Override public void onClosed(WebSocket webSocket, int code, String reason) {
-                        wsReady = false;
                         synchronized (wsLock) {
-                            if (activeWs == webSocket) activeWs = null;
+                            if (activeWs == webSocket) {
+                                wsReady = false;
+                                activeWs = null;
+                            }
                         }
                     }
                 });
             } catch (Exception ignored) {
                 wsReady = false;
+                int retries = wsRetryCount.incrementAndGet();
+                nextWsRetryMs = System.currentTimeMillis() + computeBackoffMs(retries);
             }
         }
     }
 
-    private void controlSenderLoop() {
+    private void controlSenderLoop(int gen) {
         boolean p2pSyncedCfg = false;
-        while (running.get()) {
+        int consecutiveUdpCtrlFails = 0;
+        while (isSessionAlive(gen)) {
             try {
                 if (!wsReady && !activeBaseUrl.isEmpty()) {
-                    ensureControlWs();
+                    ensureControlWs(gen);
                 }
 
                 boolean p2pConn = udpP2P.isConnected();
@@ -861,15 +1145,16 @@ public class NativeFrameStreamEngine {
                     if (this.bitrateKbps > 0) initCfg.put("bitrate_kbps", this.bitrateKbps);
                     if (udpP2P.sendControlReliable(initCfg, 80)) {
                         p2pSyncedCfg = true;
+                        consecutiveUdpCtrlFails = 0;
                         udpP2P.requestKeyframe();
                     }
                 } else if (!p2pConn) {
                     p2pSyncedCfg = false;
+                    consecutiveUdpCtrlFails = 0;
                 }
 
-                JSONObject urgent = controlQueue.poll(15, java.util.concurrent.TimeUnit.MILLISECONDS);
-                if (urgent != null) {
-                    // Coalesce back-to-back unicode text chunks for fast, zero-reorder typing
+                JSONObject urgent = controlQueue.poll(15, TimeUnit.MILLISECONDS);
+                if (urgent != null && isSessionAlive(gen)) {
                     if ("text".equals(urgent.optString("t"))) {
                         StringBuilder merged = new StringBuilder(urgent.optString("s", ""));
                         while (merged.length() < 128) {
@@ -882,26 +1167,27 @@ public class NativeFrameStreamEngine {
                     }
                     if (p2pConn) {
                         if (udpP2P.sendControlReliable(urgent, 240)) {
+                            consecutiveUdpCtrlFails = 0;
                             continue;
                         }
-                        // If P2P is still alive, never double-dispatch non-idempotent input over WS relay
+                        consecutiveUdpCtrlFails++;
+                        // 仅第 1 次单包抖动防重复下发；连续 >=2 次失败说明弱网黑洞，立即降级经 WS/HTTP 补发！
                         String t = urgent.optString("t");
-                        if (udpP2P.isConnected() && !"stream_cfg".equals(t)) {
+                        if (consecutiveUdpCtrlFails < 2 && udpP2P.isConnected() && !"stream_cfg".equals(t)) {
                             continue;
                         }
                     }
                     dispatchControlPacket(urgent);
                 }
+            } catch (InterruptedException ignored) {
+                if (!isSessionAlive(gen)) break;
             } catch (Exception ignored) {}
         }
     }
 
-    /**
-     * Dedicated ultra-low-latency cursor move loop: never blocked by reliable control ACK waits.
-     */
-    private void moveSenderLoop() {
+    private void moveSenderLoop(int gen) {
         long lastMoveSentMs = 0L;
-        while (running.get()) {
+        while (isSessionAlive(gen)) {
             try {
                 boolean p2pConn = udpP2P.isConnected();
                 long now = System.currentTimeMillis();
@@ -942,7 +1228,6 @@ public class NativeFrameStreamEngine {
         if (wsReady && ws != null) {
             if (ws.send(msg.toString())) return;
         }
-        // HTTP fallback when control WebSocket is temporarily unavailable
         String base = activeBaseUrl;
         if (base.isEmpty()) return;
         String t = msg.optString("t");
@@ -974,6 +1259,7 @@ public class NativeFrameStreamEngine {
                 path = "/api/input/mouse";
                 body.put("event", "wheel");
                 body.put("wheel", msg.optInt("dy", 0));
+                if (msg.has("dx")) body.put("hwheel", msg.optInt("dx", 0));
             } else if ("key".equals(t)) {
                 path = "/api/input/key";
                 body.put("key", msg.opt("k"));
@@ -1001,29 +1287,44 @@ public class NativeFrameStreamEngine {
         }
     }
 
-    private void wsKeepAliveAndStatsLoop() {
+    private void wsKeepAliveAndStatsLoop(int gen) {
         long lastPingMs = 0L;
         long lastStatsElapsed = android.os.SystemClock.elapsedRealtime();
         int emaFps = 0;
-        while (running.get()) {
+        while (isSessionAlive(gen)) {
             sleepQuiet(250);
-            if (!running.get()) break;
+            if (!isSessionAlive(gen)) break;
             long now = System.currentTimeMillis();
             long nowElapsed = android.os.SystemClock.elapsedRealtime();
             evaluateTransportRoute();
-            if (now - lastPingMs >= 1500L) {
-                lastPingMs = now;
-                ensureControlWs();
-                WebSocket ws = activeWs;
-                if (wsReady && ws != null) {
-                    try {
-                        JSONObject p = new JSONObject();
-                        p.put("t", "ping");
-                        p.put("ts", System.nanoTime());
-                        ws.send(p.toString());
-                    } catch (Exception ignored) {}
+
+            if (!paused.get()) {
+                if (now - lastPingMs >= 1500L) {
+                    lastPingMs = now;
+                    ensureControlWs(gen);
+                    WebSocket ws = activeWs;
+                    if (wsReady && ws != null) {
+                        try {
+                            JSONObject p = new JSONObject();
+                            p.put("t", "ping");
+                            p.put("ts", System.nanoTime());
+                            ws.send(p.toString());
+                        } catch (Exception ignored) {}
+                    }
+                }
+
+                // 心跳与收流超时监测：若长时间既无 UDP 保活也无 HTTP/WS 响应，触发带指数退避的自愈重连
+                long silentMs = now - lastDataActivityMs;
+                boolean udpAlive = udpP2P.isConnected() && udpP2P.getLastRecvAgeMs() < HEARTBEAT_STALL_MS;
+                if (!udpAlive && silentMs >= HEARTBEAT_STALL_MS) {
+                    long backoff = computeBackoffMs(Math.max(1, reconnectAttempt.get()));
+                    if (connState != ConnState.RECONNECTING || (now - lastReprobeDispatchMs) >= Math.max(2500L, backoff)) {
+                        enterReconnecting("心跳超时", false);
+                        closeStreamRespQuiet();
+                    }
                 }
             }
+
             long winElapsedMs = nowElapsed - lastStatsElapsed;
             if (winElapsedMs >= 1000L) {
                 lastStatsElapsed = nowElapsed;
@@ -1036,9 +1337,7 @@ public class NativeFrameStreamEngine {
                     emaFps = (emaFps <= 0) ? raw : Math.round(emaFps * 0.45f + raw * 0.55f);
                     reportFps = emaFps;
                 } else {
-                    if (unchanged > 0) {
-                        emaFps = 0;
-                    }
+                    if (unchanged > 0) emaFps = 0;
                     reportFps = 0;
                 }
                 final Listener cb = listener;
@@ -1057,7 +1356,7 @@ public class NativeFrameStreamEngine {
                             + " pli=" + udpP2P.getPliSentCount()
                             + " src=" + fw + "x" + fh);
                     ui.post(() -> {
-                        if (running.get()) cb.onStats(reportFps, rtt, fw, fh, hint);
+                        if (isSessionAlive(gen)) cb.onStats(reportFps, rtt, fw, fh, hint);
                     });
                 }
             }
@@ -1072,27 +1371,35 @@ public class NativeFrameStreamEngine {
                 activeBaseUrl = fallbackRelayUrl;
                 closeWsQuiet();
                 final Listener cb = listener;
+                final int gen = sessionGen.get();
                 if (cb != null) {
-                    ui.post(() -> cb.onRouteFallback(fallbackRelayUrl));
+                    ui.post(() -> {
+                        if (isSessionAlive(gen)) cb.onRouteFallback(fallbackRelayUrl);
+                    });
                 }
             }
         }
     }
 
     private void closeStreamRespQuiet() {
+        Call c = activeStreamCall;
+        activeStreamCall = null;
+        if (c != null) {
+            try { c.cancel(); } catch (Exception ignored) {}
+        }
         Response r = activeStreamResp;
+        activeStreamResp = null;
         if (r != null) {
             try { r.close(); } catch (Exception ignored) {}
-            activeStreamResp = null;
         }
     }
 
     private void closeWsQuiet() {
         wsReady = false;
         WebSocket w = activeWs;
+        activeWs = null;
         if (w != null) {
             try { w.close(1000, "stop"); } catch (Exception ignored) {}
-            activeWs = null;
         }
     }
 
@@ -1105,7 +1412,8 @@ public class NativeFrameStreamEngine {
     private static String normalize(String u) {
         if (u == null) return "";
         String t = u.trim();
-        return t.endsWith("/") ? t.substring(0, t.length() - 1) : t;
+        while (t.endsWith("/")) t = t.substring(0, t.length() - 1);
+        return t;
     }
 
     private static void sleepQuiet(long ms) {

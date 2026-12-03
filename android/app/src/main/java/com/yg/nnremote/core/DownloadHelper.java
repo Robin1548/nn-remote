@@ -67,8 +67,13 @@ public final class DownloadHelper {
         return outFile.getAbsolutePath();
     }
 
-    private static String sanitize(String name) {
-        String safe = name == null ? "" : name.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
-        return safe.isEmpty() ? "download" : safe;
+    static String sanitize(String name) {
+        String safe = name == null ? "" : name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_").trim();
+        while (safe.startsWith(".")) safe = safe.substring(1).trim();
+        while (safe.endsWith(".")) safe = safe.substring(0, safe.length() - 1).trim();
+        if (safe.isEmpty() || ".".equals(safe) || "..".equals(safe)) {
+            return "download";
+        }
+        return safe;
     }
 }
