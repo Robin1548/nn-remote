@@ -2,15 +2,14 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
+  const Pair = window.NnPair;
+  const Touch = window.NnTouch;
+  const SVG_NS = 'http://www.w3.org/2000/svg';
 
+  // 先提取并立刻清理 URL Hash / Query 中的一次性认证参数（防历史与 Referer 泄露）
+  const urlAuth = Pair.scrubLocationUrl(window);
   const urlParams = new URLSearchParams(window.location.search);
   const IS_EMBED = urlParams.get('embed') === '1';
-  if (urlParams.get('token')) {
-    localStorage.setItem('nn_token', urlParams.get('token').trim());
-    urlParams.delete('token');
-    const cleanUrl = window.location.pathname + (urlParams.toString() ? '?' + urlParams.toString() : '');
-    window.history.replaceState({}, '', cleanUrl);
-  }
 
   // Migrate to v2.7 defaults: pointer_mode 0-lag cursor + auto IME popup + clean stage
   if (localStorage.getItem('nn_ui_ver') !== '270') {
@@ -22,18 +21,45 @@
     localStorage.setItem('nn_ui_ver', '270');
   }
 
+  const deviceStore = new Pair.DeviceStore(localStorage);
+  let startupNotice = '';
+  if (urlAuth.pairRaw) {
+    try {
+      const parsed = Pair.decodePairCode(urlAuth.pairRaw);
+      deviceStore.upsertFromPair(parsed);
+      startupNotice = `已导入设备：${parsed.name || '远程主机'}`;
+    } catch (e) {
+      startupNotice = `链接中的配对码无效：${e.message || '格式错误'}`;
+    }
+  } else if (urlAuth.token) {
+    deviceStore.upsertManual({ token: urlAuth.token });
+  }
+
+  const activeInit = deviceStore.getActive();
   const state = {
-    token: localStorage.getItem('nn_token') || '',
-    lanHost: localStorage.getItem('nn_lan_host') || '',
+    activeDeviceId: activeInit ? activeInit.id : '',
+    token: activeInit ? activeInit.token : (localStorage.getItem('nn_token') || ''),
+    lanHost: activeInit ? (activeInit.lanHosts[0] || '') : (localStorage.getItem('nn_lan_host') || ''),
+    lanHosts: activeInit ? [...activeInit.lanHosts] : [],
+    port: activeInit ? activeInit.port : 48080,
+    httpsPort: activeInit ? activeInit.httpsPort : 48443,
+    relay: activeInit ? (activeInit.relay || '') : '',
     baseApiUrl: '',
     routeLabel: '探测中...',
     hostInfo: null,
+    hostPlatform: Pair.detectHostPlatform(activeInit ? { os: activeInit.os, platform_name: activeInit.platformName, version: activeInit.version } : null),
+    probeSeq: 0,
     engine: 'nnf2', // nnf2 | webrtc
     pc: null,
     dc: null,
     ctrlWs: null,
     streamWs: null,
     ctrlReconnectTimer: null,
+    streamReconnectTimer: null,
+    reconnectCountdownTimer: null,
+    ctrlReconnectAttempt: 0,
+    streamReconnectAttempt: 0,
+    authFailed: false,
     sessionId: null,
     pingTimer: null,
     previewTimer: null,
@@ -78,13 +104,141 @@
     navigator.serviceWorker.register('/nn/sw.js').catch(() => {});
   }
 
+  // ====== Pure DOM Linear SVG Helpers (Zero Emoji, Zero innerHTML XSS) ======
+  function createSvg(viewBox, width, height, children) {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', viewBox);
+    svg.setAttribute('width', String(width));
+    svg.setAttribute('height', String(height));
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.6');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    for (const [tag, attrs] of children) {
+      const node = document.createElementNS(SVG_NS, tag);
+      for (const [k, v] of Object.entries(attrs)) {
+        node.setAttribute(k, String(v));
+      }
+      svg.appendChild(node);
+    }
+    return svg;
+  }
+
+  function createPlatformSvg(platformKey, size = 14) {
+    if (platformKey === 'windows') {
+      return createSvg('0 0 20 20', size, size, [
+        ['rect', { x: 2.8, y: 2.8, width: 6.2, height: 6.2, rx: 1 }],
+        ['rect', { x: 11, y: 2.8, width: 6.2, height: 6.2, rx: 1 }],
+        ['rect', { x: 2.8, y: 11, width: 6.2, height: 6.2, rx: 1 }],
+        ['rect', { x: 11, y: 11, width: 6.2, height: 6.2, rx: 1 }],
+      ]);
+    }
+    if (platformKey === 'linux') {
+      return createSvg('0 0 20 20', size, size, [
+        ['rect', { x: 2.5, y: 3.5, width: 15, height: 13, rx: 2.2 }],
+        ['path', { d: 'M6 8l2.8 2.3L6 12.6' }],
+        ['path', { d: 'M10.8 12.6H14' }],
+      ]);
+    }
+    if (platformKey === 'ohos') {
+      return createSvg('0 0 20 20', size, size, [
+        ['circle', { cx: 10, cy: 10, r: 6.8 }],
+        ['circle', { cx: 10, cy: 10, r: 2.8 }],
+        ['path', { d: 'M5.2 15.8h9.6' }],
+      ]);
+    }
+    return createSvg('0 0 20 20', size, size, [
+      ['rect', { x: 2.5, y: 3.5, width: 15, height: 10, rx: 2 }],
+      ['path', { d: 'M7 16.5h6M10 13.5v3' }],
+    ]);
+  }
+
+  function createActionSvg(kind, size = 15) {
+    if (kind === 'edit') {
+      return createSvg('0 0 20 20', size, size, [
+        ['path', { d: 'M13.5 3.8l2.7 2.7-8.7 8.7H4.8v-2.7l8.7-8.7Z' }],
+      ]);
+    }
+    if (kind === 'delete') {
+      return createSvg('0 0 20 20', size, size, [
+        ['path', { d: 'M4 5.5h12M8 5.5V4a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5' }],
+        ['path', { d: 'M5.8 5.5l.7 10a1.5 1.5 0 0 0 1.5 1.4h4a1.5 1.5 0 0 0 1.5-1.4l.7-10' }],
+      ]);
+    }
+    if (kind === 'folder') {
+      return createSvg('0 0 20 20', size, size, [
+        ['path', { d: 'M2.5 5.8A1.8 1.8 0 0 1 4.3 4h3.5l1.6 1.8h6.3a1.8 1.8 0 0 1 1.8 1.8v6.6a1.8 1.8 0 0 1-1.8 1.8H4.3a1.8 1.8 0 0 1-1.8-1.8V5.8Z' }],
+      ]);
+    }
+    if (kind === 'file') {
+      return createSvg('0 0 20 20', size, size, [
+        ['path', { d: 'M5 3.5h6.5L15.5 7.5v9a1.2 1.2 0 0 1-1.2 1.2H5.7a1.2 1.2 0 0 1-1.2-1.2V4.7A1.2 1.2 0 0 1 5.7 3.5Z' }],
+        ['path', { d: 'M11.2 3.5v4.2h4.2' }],
+      ]);
+    }
+    if (kind === 'touch') {
+      return createSvg('0 0 20 20', size, size, [
+        ['circle', { cx: 10, cy: 8, r: 2.2 }],
+        ['circle', { cx: 10, cy: 8, r: 5.2, 'stroke-dasharray': '2.5 2.5' }],
+        ['path', { d: 'M10 10.4v6.6' }],
+      ]);
+    }
+    if (kind === 'gamepad') {
+      return createSvg('0 0 20 20', size, size, [
+        ['rect', { x: 2.5, y: 5.5, width: 15, height: 9, rx: 4 }],
+        ['path', { d: 'M6.8 8.3v3.4M5.1 10h3.4' }],
+        ['circle', { cx: 13.5, cy: 9.2, r: 0.9, fill: 'currentColor', stroke: 'none' }],
+        ['circle', { cx: 15.2, cy: 11, r: 0.9, fill: 'currentColor', stroke: 'none' }],
+      ]);
+    }
+    // pointer
+    return createSvg('0 0 20 20', size, size, [
+      ['path', { d: 'M5 3.5l10 6.8-4.5 1.1-2.2 4.3L5 3.5Z' }],
+    ]);
+  }
+
   function showToast(msg) {
     const el = $('toast');
     if (!el) return;
-    el.textContent = msg;
+    el.textContent = String(msg || '');
     el.classList.remove('hidden');
     clearTimeout(el._t);
-    el._t = setTimeout(() => el.classList.add('hidden'), 2000);
+    el._t = setTimeout(() => el.classList.add('hidden'), 2400);
+  }
+
+  function syncActiveDeviceToState() {
+    const dev = deviceStore.getActive();
+    if (dev) {
+      state.activeDeviceId = dev.id;
+      state.token = dev.token;
+      state.lanHosts = [...dev.lanHosts];
+      state.lanHost = dev.lanHosts[0] || '';
+      state.port = dev.port || 48080;
+      state.httpsPort = dev.httpsPort || 48443;
+      state.relay = dev.relay || '';
+      state.hostPlatform = Pair.detectHostPlatform({
+        os: dev.os,
+        platform_name: dev.platformName,
+        version: dev.version,
+      });
+    } else {
+      state.activeDeviceId = '';
+      state.token = '';
+      state.lanHosts = [];
+      state.lanHost = '';
+      state.port = 48080;
+      state.httpsPort = 48443;
+      state.relay = '';
+      state.hostPlatform = Pair.detectHostPlatform(null);
+    }
+
+    if ($('cfg-token')) $('cfg-token').value = state.token;
+    if ($('cfg-lan-host')) $('cfg-lan-host').value = state.lanHost;
+    if ($('cfg-relay-url')) $('cfg-relay-url').value = state.relay;
+    renderDeviceList();
+    applyHostPlatformUI(state.hostPlatform);
   }
 
   function apiPrefix() {
@@ -92,25 +246,15 @@
     return window.location.pathname.startsWith('/nn') ? '/nn/api' : '/api';
   }
 
-  function wsBasePrefix() {
-    if (state.baseApiUrl && /^https?:\/\//i.test(state.baseApiUrl)) {
-      const u = new URL(state.baseApiUrl);
-      const sch = u.protocol === 'https:' ? 'wss:' : 'ws:';
-      return `${sch}//${u.host}`;
-    }
-    const sch = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    return `${sch}//${window.location.host}`;
-  }
-
   function buildWsUrls(kind) {
-    const base = wsBasePrefix();
-    const isUuPath = window.location.pathname.startsWith('/nn');
-    if (kind === 'control') {
-      const q = `?token=${encodeURIComponent(state.token)}`;
-      return isUuPath ? `${base}/nn/ws-control${q}` : `${base}/ws/control${q}`;
-    }
-    const q = `?token=${encodeURIComponent(state.token)}&display_index=${state.displayIndex}&max_width=${state.maxWidth}&quality=${state.quality}&fps=${state.fps}`;
-    return isUuPath ? `${base}/nn/ws-stream${q}` : `${base}/ws/stream${q}`;
+    return Pair.resolveWsUrls(state.baseApiUrl, window.location, {
+      kind,
+      token: state.token,
+      displayIndex: state.displayIndex,
+      maxWidth: state.maxWidth,
+      quality: state.quality,
+      fps: state.fps,
+    });
   }
 
   async function apiFetch(path, opts = {}) {
@@ -125,62 +269,431 @@
     return res;
   }
 
+  // ====== Multi-candidate Concurrent Route Probing ======
   async function probeBestRoute() {
-    $('route-text').textContent = '探测中...';
-    const candidates = [];
-    if (state.lanHost) {
-      candidates.push({ label: `局域网 (${state.lanHost})`, prefix: `https://${state.lanHost}:48443/api` });
+    const seq = ++state.probeSeq;
+    $('route-text').textContent = '并发测速中...';
+    if (!state.token) {
+      $('route-dot').className = 'dot offline';
+      $('host-dot').className = 'dot offline';
+      $('route-text').textContent = '请粘贴配对码或密钥';
+      $('host-status-label').textContent = '未配置';
+      $('net-type-chip').textContent = '待配置';
+      $('host-rtt').textContent = '-- ms';
+      return false;
     }
-    const localPrefix = window.location.pathname.startsWith('/nn') ? '/nn/api' : '/api';
-    const isLocal = ['127.0.0.1', 'localhost', '::1'].includes(window.location.hostname);
-    candidates.push({
-      label: isLocal ? '本机直连' : window.location.port === '34433' ? '中继通道' : `直连 (${window.location.hostname})`,
-      prefix: localPrefix,
-    });
 
-    for (const cand of candidates) {
+    const active = deviceStore.getActive() || {
+      lanHosts: state.lanHosts.length ? state.lanHosts : (state.lanHost ? [state.lanHost] : []),
+      port: state.port,
+      httpsPort: state.httpsPort,
+      relay: state.relay,
+    };
+    const candidates = Pair.buildProbeCandidates(active, window.location);
+    if (!candidates.length) {
+      $('route-dot').className = 'dot offline';
+      $('route-text').textContent = '无可用探测路径';
+      return false;
+    }
+
+    let authRejected = false;
+    const controllers = [];
+    const results = await Promise.all(candidates.map(async (cand) => {
+      const ctrl = new AbortController();
+      controllers.push(ctrl);
+      const tid = setTimeout(() => ctrl.abort(), 3000);
+      const t0 = performance.now();
       try {
-        const t0 = performance.now();
-        const ctrl = new AbortController();
-        const tid = setTimeout(() => ctrl.abort(), 3200);
-        const r = await fetch(`${cand.prefix}/info`, { headers: { 'X-NN-Token': state.token }, signal: ctrl.signal });
+        const r = await fetch(`${cand.prefix}/info`, {
+          headers: { 'X-NN-Token': state.token },
+          signal: ctrl.signal,
+        });
         clearTimeout(tid);
-        if (r.ok) {
-          const info = await r.json();
-          const rtt = Math.round(performance.now() - t0);
-          state.baseApiUrl = cand.prefix;
-          state.routeLabel = cand.label;
-          state.hostInfo = info;
-          renderHostCard(info, rtt);
-          return true;
+        if (r.status === 401 || r.status === 403) {
+          authRejected = true;
+          return null;
         }
-      } catch (e) {}
+        if (!r.ok) return null;
+        const info = await r.json();
+        const rtt = Math.max(1, Math.round(performance.now() - t0));
+        return { cand, info, rtt };
+      } catch (e) {
+        clearTimeout(tid);
+        return null;
+      }
+    }));
+
+    if (seq !== state.probeSeq) return false;
+
+    const okList = results.filter(Boolean);
+    if (okList.length > 0) {
+      // 局域网/本机直连优先（RTT 相近时直连胜出），否则取最低 RTT
+      okList.sort((a, b) => {
+        const aDirect = a.cand.kind !== 'relay';
+        const bDirect = b.cand.kind !== 'relay';
+        if (aDirect !== bDirect) {
+          if (aDirect && a.rtt <= b.rtt + 60) return -1;
+          if (bDirect && b.rtt <= a.rtt + 60) return 1;
+        }
+        if (a.rtt !== b.rtt) return a.rtt - b.rtt;
+        return (a.cand.priority || 0) - (b.cand.priority || 0);
+      });
+      const best = okList[0];
+      state.baseApiUrl = best.cand.prefix;
+      state.routeLabel = best.cand.label;
+      state.hostInfo = best.info;
+      state.rttMs = best.rtt;
+      state.authFailed = false;
+      if (state.activeDeviceId) {
+        deviceStore.updateRuntimeInfo(state.activeDeviceId, best.info, best.rtt, best.cand.label);
+      }
+      renderHostCard(best.info, best.rtt, candidates.length, okList.length);
+      renderDeviceList();
+      return true;
     }
 
     $('route-dot').className = 'dot offline';
     $('host-dot').className = 'dot offline';
-    $('route-text').textContent = state.token ? '主机离线或密钥错误' : '请先填写 Token';
-    $('host-status-label').textContent = '离线';
+    $('route-text').textContent = authRejected ? '密钥校验失败' : '主机离线或不可达';
+    $('host-status-label').textContent = authRejected ? '密钥错误' : '离线';
+    $('net-type-chip').textContent = authRejected ? '鉴权失败' : '未连接';
+    $('host-rtt').textContent = '-- ms';
+    if ($('p2p-detail')) {
+      $('p2p-detail').textContent = authRejected
+        ? '主机拒绝了当前 Token，请重新粘贴主机最新 nn1: 配对码'
+        : `已探测 ${candidates.length} 条路径，暂未连通主机`;
+    }
     return false;
   }
 
-  function renderHostCard(info, rtt) {
+  function applyHostPlatformUI(plat) {
+    state.hostPlatform = plat || Pair.detectHostPlatform(null);
+    const badge = $('host-os-badge');
+    const iconBox = $('host-os-icon');
+    const labelEl = $('host-os-label');
+    const verEl = $('host-ver-label');
+    const hasPlatform = state.hostPlatform.key !== 'unknown' || !!state.hostInfo;
+
+    if (badge && iconBox && labelEl) {
+      badge.classList.toggle('hidden', !hasPlatform);
+      badge.dataset.os = state.hostPlatform.key;
+      iconBox.replaceChildren(createPlatformSvg(state.hostPlatform.key, 13));
+      labelEl.textContent = state.hostPlatform.label;
+      if (verEl) {
+        if (state.hostPlatform.version) {
+          verEl.textContent = `v${state.hostPlatform.version.replace(/^v/i, '')}`;
+          verEl.classList.remove('hidden');
+        } else {
+          verEl.textContent = '';
+          verEl.classList.add('hidden');
+        }
+      }
+    }
+
+    const hudOs = $('hud-os');
+    if (hudOs) {
+      if (hasPlatform) {
+        hudOs.textContent = `${state.hostPlatform.shortLabel} ·`;
+        hudOs.classList.remove('hidden');
+      } else {
+        hudOs.classList.add('hidden');
+      }
+    }
+
+    // 网页键盘工具栏与控制中心按 OS 自适应
+    const isLinux = state.hostPlatform.key === 'linux';
+    const isOhos = state.hostPlatform.key === 'ohos';
+    const metaMod = $('kb-mod-meta');
+    if (metaMod) {
+      metaMod.textContent = state.hostPlatform.modMetaLabel || 'Win';
+      metaMod.title = isLinux
+        ? 'Super / Meta 键（单击粘滞，长按锁定）'
+        : (isOhos ? 'Meta 键（单击粘滞，长按锁定）' : 'Win 键（单击粘滞，长按锁定）');
+    }
+
+    const taskBtn = $('kb-macro-task');
+    if (taskBtn) taskBtn.textContent = isLinux ? '系统监视器' : '任务管理器';
+    const ccTaskBtn = $('cc-act-taskmgr');
+    if (ccTaskBtn) ccTaskBtn.textContent = isLinux ? '系统监视器' : '任务管理器';
+
+    const ccTitle = $('cc-shortcuts-title');
+    if (ccTitle) {
+      ccTitle.textContent = hasPlatform ? `${state.hostPlatform.label} 系统快捷操作` : '系统快捷操作';
+    }
+    const ccClip = $('cc-clip-desc');
+    if (ccClip) {
+      ccClip.textContent = hasPlatform ? `获取 ${state.hostPlatform.label} 主机剪贴板文字` : '获取远程主机剪贴板文字';
+    }
+
+    const macroRow = $('kb-macro-row');
+    if (macroRow) {
+      macroRow.classList.toggle('is-linux', isLinux);
+    }
+    const hintEl = $('kb-shortcut-hint');
+    if (hintEl) {
+      if (isLinux) {
+        hintEl.textContent = 'Linux 快捷键：Super 活动概览 · Ctrl+Alt+T 终端 · Ctrl+Shift+C/V 终端复制粘贴 · ^C 中断';
+      } else if (isOhos) {
+        hintEl.textContent = 'OpenHarmony：单击修饰键粘滞生效 · 长按锁定组合 · Alt+Tab 切窗';
+      } else {
+        hintEl.textContent = 'Windows 快捷键：Win+D 桌面 · Ctrl+Shift+Esc 任务管理器 · 单击修饰键粘滞，长按锁定';
+      }
+    }
+  }
+
+  function renderHostCard(info, rtt, totalCands = 1, okCands = 1) {
+    const plat = Pair.detectHostPlatform(info);
+    applyHostPlatformUI(plat);
+
+    const active = deviceStore.getActive();
+    const displayName = (active && active.alias)
+      ? active.alias
+      : (info.hostname || '我的电脑');
+    const hostSuffix = (active && active.alias && info.hostname && active.alias !== info.hostname)
+      ? `（${info.hostname}）`
+      : '';
+
     $('route-dot').className = 'dot online';
     $('host-dot').className = 'dot online';
     $('route-text').textContent = state.routeLabel;
     $('host-status-label').textContent = '在线';
     $('net-type-chip').textContent = state.routeLabel;
-    $('host-name').textContent = `我的电脑（${info.hostname || 'win-main'}）`;
+    $('host-name').textContent = `${displayName}${hostSuffix}`;
+
     const primary = (info.displays || []).find((d) => d.primary) || (info.displays || [])[0];
     const dispText = primary ? `${primary.width}×${primary.height} · ${primary.fps}Hz` : '';
-    $('host-specs').textContent = `${info.gpu || 'Windows Desktop'} · ${dispText}`;
+    const gpuText = info.gpu || `${plat.label} Desktop`;
+    $('host-specs').textContent = dispText ? `${gpuText} · ${dispText}` : gpuText;
     $('host-rtt').textContent = `${rtt} ms`;
+
+    if ($('p2p-detail')) {
+      $('p2p-detail').textContent = `已从 ${totalCands} 条候选路径中择优（${okCands} 可达）· 当前：${state.routeLabel}`;
+    }
+
     refreshPreview();
     renderDisplayList(info.displays || []);
     if (info.privacy) {
       state.privacyEnabled = !!info.privacy.enabled;
       setSwitchState($('sw-privacy-screen'), state.privacyEnabled);
     }
+  }
+
+  // ====== Multi-Device List & Native Dialog (Zero innerHTML, Zero prompt/confirm) ======
+  function openDeviceDialog({ title, mode, initialValue = '', desc = '', confirmText = '确定', danger = false }) {
+    return new Promise((resolve) => {
+      const dlg = $('device-dialog');
+      const titleEl = $('dialog-title');
+      const inputEl = $('dialog-input');
+      const descEl = $('dialog-desc');
+      const okBtn = $('dialog-confirm-btn');
+      const cancelBtn = $('dialog-cancel-btn');
+      const closeBtn = $('dialog-close-btn');
+
+      titleEl.textContent = title;
+      okBtn.textContent = confirmText;
+      okBtn.classList.toggle('btn-danger', !!danger);
+
+      if (mode === 'input') {
+        inputEl.classList.remove('hidden');
+        inputEl.value = initialValue;
+        descEl.classList.add('hidden');
+      } else {
+        inputEl.classList.add('hidden');
+        descEl.textContent = desc;
+        descEl.classList.remove('hidden');
+      }
+
+      let settled = false;
+      const finish = (val) => {
+        if (settled) return;
+        settled = true;
+        okBtn.onclick = null;
+        cancelBtn.onclick = null;
+        closeBtn.onclick = null;
+        inputEl.onkeydown = null;
+        dlg.oncancel = null;
+        if (dlg.open) dlg.close();
+        resolve(val);
+      };
+
+      okBtn.onclick = () => finish(mode === 'input' ? inputEl.value : true);
+      cancelBtn.onclick = () => finish(null);
+      closeBtn.onclick = () => finish(null);
+      dlg.oncancel = (e) => {
+        e.preventDefault();
+        finish(null);
+      };
+      inputEl.onkeydown = (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          finish(inputEl.value);
+        }
+      };
+
+      if (typeof dlg.showModal === 'function') {
+        dlg.showModal();
+      } else {
+        dlg.setAttribute('open', 'open');
+      }
+      if (mode === 'input') {
+        setTimeout(() => { inputEl.focus(); inputEl.select(); }, 20);
+      } else {
+        setTimeout(() => okBtn.focus(), 20);
+      }
+    });
+  }
+
+  function renderDeviceList() {
+    const listEl = $('device-list');
+    const emptyEl = $('device-empty');
+    const countEl = $('device-count-badge');
+    if (!listEl) return;
+
+    const devices = deviceStore.list();
+    if (countEl) countEl.textContent = String(devices.length);
+    listEl.replaceChildren();
+    if (emptyEl) emptyEl.classList.toggle('hidden', devices.length > 0);
+
+    devices.forEach((dev) => {
+      const isActive = dev.id === state.activeDeviceId;
+      const plat = Pair.detectHostPlatform({ os: dev.os, platform_name: dev.platformName, version: dev.version });
+
+      const row = document.createElement('div');
+      row.className = 'device-row' + (isActive ? ' active' : '');
+      row.setAttribute('role', 'listitem');
+
+      const mainBtn = document.createElement('button');
+      mainBtn.type = 'button';
+      mainBtn.className = 'device-row-main';
+      mainBtn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+
+      const iconWrap = document.createElement('span');
+      iconWrap.className = 'device-os-avatar';
+      iconWrap.dataset.os = plat.key;
+      iconWrap.appendChild(createPlatformSvg(plat.key, 16));
+
+      const textWrap = document.createElement('span');
+      textWrap.className = 'device-row-info';
+
+      const titleLine = document.createElement('span');
+      titleLine.className = 'device-row-title';
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'device-row-name';
+      nameSpan.textContent = dev.alias || dev.hostname || '未命名主机';
+      titleLine.appendChild(nameSpan);
+
+      if (isActive) {
+        const curTag = document.createElement('span');
+        curTag.className = 'active-pill';
+        curTag.textContent = '当前';
+        titleLine.appendChild(curTag);
+      }
+
+      const subLine = document.createElement('span');
+      subLine.className = 'device-row-sub';
+      const metaParts = [];
+      if (plat.key !== 'unknown') metaParts.push(plat.shortLabel);
+      if (dev.lanHosts && dev.lanHosts.length) {
+        metaParts.push(dev.lanHosts.length > 1 ? `${dev.lanHosts[0]} +${dev.lanHosts.length - 1}` : dev.lanHosts[0]);
+      } else if (dev.relay) {
+        metaParts.push('中继');
+      } else if (dev.hostname && dev.hostname !== dev.alias) {
+        metaParts.push(dev.hostname);
+      }
+      if (typeof dev.lastRtt === 'number') {
+        metaParts.push(`${dev.lastRtt} ms`);
+      }
+      subLine.textContent = metaParts.join(' · ') || '本地会话';
+
+      textWrap.appendChild(titleLine);
+      textWrap.appendChild(subLine);
+      mainBtn.appendChild(iconWrap);
+      mainBtn.appendChild(textWrap);
+
+      mainBtn.onclick = () => {
+        if (dev.id === state.activeDeviceId) {
+          probeBestRoute();
+          return;
+        }
+        deviceStore.setActive(dev.id);
+        state.baseApiUrl = '';
+        state.hostInfo = null;
+        syncActiveDeviceToState();
+        showToast(`已切换至 ${dev.alias || dev.hostname || '主机'}`);
+        probeBestRoute();
+      };
+
+      const actGroup = document.createElement('div');
+      actGroup.className = 'device-row-actions';
+
+      const renameBtn = document.createElement('button');
+      renameBtn.type = 'button';
+      renameBtn.className = 'row-icon-btn';
+      renameBtn.title = '编辑设备备注';
+      renameBtn.setAttribute('aria-label', `编辑 ${dev.alias || dev.hostname || '主机'} 备注`);
+      renameBtn.appendChild(createActionSvg('edit', 14));
+      renameBtn.onclick = async (e) => {
+        e.stopPropagation();
+        const nextName = await openDeviceDialog({
+          title: '编辑设备备注',
+          mode: 'input',
+          initialValue: dev.alias || dev.hostname || '',
+          confirmText: '保存',
+        });
+        if (nextName === null) return;
+        deviceStore.rename(dev.id, nextName);
+        syncActiveDeviceToState();
+        if (dev.id === state.activeDeviceId && state.hostInfo) {
+          renderHostCard(state.hostInfo, state.rttMs || 1);
+        }
+        showToast('设备备注已更新');
+      };
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'row-icon-btn danger';
+      delBtn.title = '删除该设备';
+      delBtn.setAttribute('aria-label', `删除 ${dev.alias || dev.hostname || '主机'}`);
+      delBtn.appendChild(createActionSvg('delete', 14));
+      delBtn.onclick = async (e) => {
+        e.stopPropagation();
+        const confirmed = await openDeviceDialog({
+          title: '删除已保存设备',
+          mode: 'confirm',
+          desc: `确认从本地列表中移除「${dev.alias || dev.hostname || '未命名主机'}」？删除后需重新粘贴配对码方可连接。`,
+          confirmText: '确认删除',
+          danger: true,
+        });
+        if (!confirmed) return;
+        const wasActive = dev.id === state.activeDeviceId;
+        deviceStore.remove(dev.id);
+        if (wasActive) {
+          state.baseApiUrl = '';
+          state.hostInfo = null;
+        }
+        syncActiveDeviceToState();
+        showToast('已删除设备');
+        if (wasActive) probeBestRoute();
+      };
+
+      actGroup.appendChild(renameBtn);
+      actGroup.appendChild(delBtn);
+
+      row.appendChild(mainBtn);
+      row.appendChild(actGroup);
+      listEl.appendChild(row);
+    });
+  }
+
+  function importPairCodeFromText(rawText, aliasOverride) {
+    const parsed = Pair.decodePairCode(rawText);
+    const saved = deviceStore.upsertFromPair(parsed, aliasOverride);
+    state.baseApiUrl = '';
+    state.hostInfo = null;
+    syncActiveDeviceToState();
+    showToast(`已导入 ${saved.alias || saved.hostname || '远程主机'}，正在测速连接...`);
+    probeBestRoute();
+    return saved;
   }
 
   async function refreshPreview() {
@@ -204,6 +717,74 @@
     if (!btn) return;
     btn.classList.toggle('on', !!on);
     btn.setAttribute('aria-checked', on ? 'true' : 'false');
+  }
+
+  // ====== Non-blocking Reconnect Banner ======
+  function hideReconnectBanner() {
+    clearInterval(state.reconnectCountdownTimer);
+    state.reconnectCountdownTimer = null;
+    const banner = $('reconnect-banner');
+    if (banner) {
+      banner.classList.add('hidden');
+      banner.classList.remove('error');
+    }
+  }
+
+  function showReconnectBanner({ authError = false, attempt = 1, delayMs = 1000 }) {
+    if (IS_EMBED || $('stream-shell').classList.contains('hidden')) return;
+    const banner = $('reconnect-banner');
+    const textEl = $('reconnect-text');
+    const btnEl = $('btn-reconnect-now');
+    if (!banner || !textEl || !btnEl) return;
+
+    clearInterval(state.reconnectCountdownTimer);
+    state.reconnectCountdownTimer = null;
+    banner.classList.remove('hidden');
+    banner.classList.toggle('error', !!authError);
+
+    if (authError) {
+      textEl.textContent = '连接密钥无效或已过期，请更新配对码';
+      btnEl.textContent = '更换密钥';
+      return;
+    }
+
+    btnEl.textContent = '立即重连';
+    const targetTs = Date.now() + Math.max(500, delayMs);
+    const renderTick = () => {
+      const remainSec = Math.max(1, Math.ceil((targetTs - Date.now()) / 1000));
+      textEl.textContent = `连接已断开，第 ${attempt} 次重连 (${remainSec}s)`;
+    };
+    renderTick();
+    state.reconnectCountdownTimer = setInterval(renderTick, 500);
+  }
+
+  function isStreamConnected() {
+    const ctrlOk = state.ctrlWs && state.ctrlWs.readyState === WebSocket.OPEN;
+    const mediaOk = state.engine === 'webrtc'
+      ? (state.pc && (state.pc.connectionState === 'connected' || state.pc.iceConnectionState === 'connected'))
+      : (state.streamWs && state.streamWs.readyState === WebSocket.OPEN);
+    return !!(ctrlOk && mediaOk);
+  }
+
+  function triggerImmediateReconnect() {
+    if (state.authFailed) {
+      quitDesktop();
+      switchTab('tab-profile');
+      return;
+    }
+    if ($('stream-shell').classList.contains('hidden')) return;
+    clearTimeout(state.ctrlReconnectTimer);
+    clearTimeout(state.streamReconnectTimer);
+    state.ctrlReconnectAttempt = 0;
+    state.streamReconnectAttempt = 0;
+    const textEl = $('reconnect-text');
+    if (textEl) textEl.textContent = '正在重新建立连接...';
+    connectControlWs();
+    if (state.engine === 'webrtc') {
+      startWebRTC().catch(() => {});
+    } else {
+      startNnf2Stream();
+    }
   }
 
   // ====== Control Transport (Control WebSocket / DataChannel primary, HTTP fallback) ======
@@ -285,15 +866,22 @@
     const ws = new WebSocket(buildWsUrls('control'));
     state.ctrlWs = ws;
     ws.onopen = () => {
-      ws.send(JSON.stringify({
-        t: 'stream_cfg',
-        display_index: state.displayIndex,
-        max_width: state.maxWidth,
-        quality: state.quality,
-        fps: state.fps,
-      }));
+      if (state.ctrlWs !== ws) return;
+      state.ctrlReconnectAttempt = 0;
+      state.authFailed = false;
+      if (isStreamConnected()) hideReconnectBanner();
+      try {
+        ws.send(JSON.stringify({
+          t: 'stream_cfg',
+          display_index: state.displayIndex,
+          max_width: state.maxWidth,
+          quality: state.quality,
+          fps: state.fps,
+        }));
+      } catch (e) {}
     };
     ws.onmessage = (ev) => {
+      if (state.ctrlWs !== ws) return;
       try {
         const msg = JSON.parse(ev.data);
         if (msg.t === 'pong') {
@@ -311,20 +899,36 @@
         }
       } catch (e) {}
     };
-    ws.onclose = () => {
-      if (state.ctrlWs === ws) state.ctrlWs = null;
-      if (!$('stream-shell').classList.contains('hidden')) {
-        clearTimeout(state.ctrlReconnectTimer);
-        state.ctrlReconnectTimer = setTimeout(connectControlWs, 1200);
+    ws.onclose = (ev) => {
+      // 严防旧连接异步触发重连风暴
+      if (state.ctrlWs !== ws) return;
+      state.ctrlWs = null;
+      if ($('stream-shell').classList.contains('hidden')) return;
+      if (ev && (ev.code === 4401 || ev.code === 4403)) {
+        state.authFailed = true;
+        showReconnectBanner({ authError: true });
+        return;
       }
+      state.ctrlReconnectAttempt += 1;
+      const delayMs = Pair.computeBackoffDelay(state.ctrlReconnectAttempt, 900, 10000);
+      showReconnectBanner({ attempt: state.ctrlReconnectAttempt, delayMs });
+      clearTimeout(state.ctrlReconnectTimer);
+      state.ctrlReconnectTimer = setTimeout(() => {
+        if (!$('stream-shell').classList.contains('hidden') && !state.authFailed) {
+          connectControlWs();
+        }
+      }, delayMs);
     };
   }
 
   function closeControlWs() {
     clearTimeout(state.ctrlReconnectTimer);
+    state.ctrlReconnectTimer = null;
     if (state.ctrlWs) {
-      try { state.ctrlWs.close(); } catch (e) {}
+      const old = state.ctrlWs;
       state.ctrlWs = null;
+      old.onopen = old.onmessage = old.onclose = old.onerror = null;
+      try { old.close(); } catch (e) {}
     }
   }
 
@@ -354,7 +958,16 @@
     ws.binaryType = 'arraybuffer';
     state.streamWs = ws;
 
+    ws.onopen = () => {
+      if (state.streamWs !== ws) return;
+      state.streamReconnectAttempt = 0;
+      state.authFailed = false;
+      requestNnf2Keyframe();
+      if (isStreamConnected()) hideReconnectBanner();
+    };
+
     ws.onmessage = (ev) => {
+      if (state.streamWs !== ws) return;
       if (!(ev.data instanceof ArrayBuffer)) return;
       const buf = ev.data;
       if (buf.byteLength < 26) return;
@@ -393,7 +1006,6 @@
         state.pendingDeltas.length = 0;
       } else {
         if (state.pendingDeltas.length >= 8) {
-          // 解码跟不上时不要静默丢脏矩形，否则画面会残留到下一个关键帧。
           state.pendingDeltas.length = 0;
           requestNnf2Keyframe();
           return;
@@ -403,14 +1015,25 @@
       drainDecodeQueue();
     };
 
-    ws.onclose = () => {
-      if (state.streamWs === ws && !$('stream-shell').classList.contains('hidden') && state.engine === 'nnf2') {
-        setTimeout(() => {
-          if (!$('stream-shell').classList.contains('hidden') && state.engine === 'nnf2') {
-            startNnf2Stream();
-          }
-        }, 800);
+    ws.onclose = (ev) => {
+      if (state.streamWs !== ws) return;
+      state.streamWs = null;
+      if ($('stream-shell').classList.contains('hidden') || state.engine !== 'nnf2') return;
+      if (ev && (ev.code === 4401 || ev.code === 4403)) {
+        state.authFailed = true;
+        showReconnectBanner({ authError: true });
+        return;
       }
+      state.streamReconnectAttempt += 1;
+      const attempt = Math.max(state.streamReconnectAttempt, state.ctrlReconnectAttempt);
+      const delayMs = Pair.computeBackoffDelay(state.streamReconnectAttempt, 900, 10000);
+      showReconnectBanner({ attempt, delayMs });
+      clearTimeout(state.streamReconnectTimer);
+      state.streamReconnectTimer = setTimeout(() => {
+        if (!$('stream-shell').classList.contains('hidden') && state.engine === 'nnf2' && !state.authFailed) {
+          startNnf2Stream();
+        }
+      }, delayMs);
     };
 
     clearInterval(state.pingTimer);
@@ -465,9 +1088,13 @@
   }
 
   function closeNnf2Stream() {
+    clearTimeout(state.streamReconnectTimer);
+    state.streamReconnectTimer = null;
     if (state.streamWs) {
-      try { state.streamWs.close(); } catch (e) {}
+      const old = state.streamWs;
       state.streamWs = null;
+      old.onopen = old.onmessage = old.onclose = old.onerror = null;
+      try { old.close(); } catch (e) {}
     }
     state.pendingKeyframe = null;
     state.pendingDeltas.length = 0;
@@ -483,10 +1110,15 @@
   // ====== Enter / Exit Desktop ======
   async function enterDesktop() {
     if (!state.token) {
-      showToast('请先在「我的」填写连接密钥');
+      showToast('请先粘贴 nn1: 配对码或填写连接密钥');
       switchTab('tab-profile');
       return;
     }
+    state.ctrlReconnectAttempt = 0;
+    state.streamReconnectAttempt = 0;
+    state.authFailed = false;
+    hideReconnectBanner();
+
     $('home-shell').classList.add('hidden');
     $('stream-shell').classList.remove('hidden');
 
@@ -510,7 +1142,6 @@
     $('nnf2-canvas').classList.add('hidden');
     $('remote-video').classList.remove('hidden');
 
-    // ICE 服务器由主机 config.json 下发（stun / turn），未配置时只用主机候选（局域网）
     let iceServers = [];
     try {
       const ice = await apiFetch('/ice');
@@ -522,6 +1153,7 @@
     const dc = pc.createDataChannel('control', { ordered: true });
     state.dc = dc;
     dc.onopen = () => {
+      hideReconnectBanner();
       sendControl({ t: 'stream_cfg', display_index: state.displayIndex, fps: state.fps, max_width: state.maxWidth });
     };
     dc.onmessage = (ev) => {
@@ -534,6 +1166,15 @@
           updateHudStatsDisplay();
         }
       } catch (e) {}
+    };
+
+    pc.onconnectionstatechange = () => {
+      if (state.pc !== pc) return;
+      if (pc.connectionState === 'connected') {
+        hideReconnectBanner();
+      } else if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
+        showReconnectBanner({ attempt: 1, delayMs: 2000 });
+      }
     };
 
     pc.addTransceiver('video', { direction: 'recvonly' });
@@ -572,7 +1213,7 @@
       state.sessionId = ans.session_id;
       await pc.setRemoteDescription(new RTCSessionDescription({ sdp: ans.sdp, type: ans.type }));
     } catch (e) {
-      showToast(`WebRTC 连接失败，切回高速增量流`);
+      showToast('WebRTC 连接失败，切回高速增量流');
       startNnf2Stream();
       return;
     }
@@ -610,13 +1251,16 @@
       state.dc = null;
     }
     if (state.pc) {
-      try { state.pc.close(); } catch (e) {}
+      const old = state.pc;
       state.pc = null;
+      old.onconnectionstatechange = null;
+      try { old.close(); } catch (e) {}
     }
   }
 
   function quitDesktop() {
     clearInterval(state.pingTimer);
+    hideReconnectBanner();
     closeNnf2Stream();
     closeWebRTC();
     closeControlWs();
@@ -626,7 +1270,7 @@
     refreshPreview();
   }
 
-  // ====== Streamlined Virtual Mouse Controller ======
+  // ====== Streamlined Virtual Mouse Controller (Multi-touch identifier + touchcancel safe) ======
   function setupVirtualMouse() {
     const ball = $('vm-ball');
     const panel = $('vm-panel');
@@ -646,12 +1290,21 @@
     };
 
     const placeVm = (x, y) => {
-      const ballLeft = Math.max(6, Math.min(window.innerWidth - 38, x + 20));
-      const ballTop = Math.max(10, Math.min(window.innerHeight - 42, y + 32));
+      const ins = Touch.readSafeAreaInsets(window);
+      const minX = 6 + ins.left;
+      const maxBallX = Math.max(minX, window.innerWidth - 38 - ins.right);
+      const minY = 10 + ins.top;
+      const maxBallY = Math.max(minY, window.innerHeight - 42 - ins.bottom);
+
+      const ballLeft = Touch.clamp(x + 20, minX, maxBallX);
+      const ballTop = Touch.clamp(y + 32, minY, maxBallY);
       ball.style.left = `${ballLeft}px`;
       ball.style.top = `${ballTop}px`;
-      const pLeft = Math.max(6, Math.min(window.innerWidth - 78, x));
-      const pTop = Math.max(10, Math.min(window.innerHeight - 102, y));
+
+      const maxPanelX = Math.max(minX, window.innerWidth - 78 - ins.right);
+      const maxPanelY = Math.max(minY, window.innerHeight - 102 - ins.bottom);
+      const pLeft = Touch.clamp(x, minX, maxPanelX);
+      const pTop = Touch.clamp(y, minY, maxPanelY);
       panel.style.left = `${pLeft}px`;
       panel.style.top = `${pTop}px`;
       try { localStorage.setItem('nn_vm_pos', JSON.stringify({ left: pLeft, top: pTop })); } catch (e) {}
@@ -665,9 +1318,10 @@
       refreshVirtualMouseVisibility();
     };
 
-    // Collapsed 32px ball: drag to move or tap to expand (prevent synthesized mouse double-firing)
     let lastVmTouchTs = 0;
-    let bDown = null, bDrag = false;
+
+    // Collapsed 32px ball: track by activeTouchId + handle touchcancel
+    let bDown = null, bDrag = false, bTouchId = null;
     const onBallStart = (cx, cy, ev) => {
       ev.stopPropagation();
       bDown = { cx, cy, x: parseFloat(ball.style.left) || 0, y: parseFloat(ball.style.top) || 0 };
@@ -682,40 +1336,56 @@
         placeVm(bDown.x + dx - 20, bDown.y + dy - 32);
       }
     };
-    const onBallEnd = () => {
+    const onBallEnd = (isCancel = false) => {
       if (!bDown) return;
+      const wasDrag = bDrag;
       bDown = null;
-      if (!bDrag) setExpanded(true);
+      bDrag = false;
+      bTouchId = null;
+      if (!isCancel && !wasDrag) setExpanded(true);
     };
     ball.addEventListener('touchstart', (e) => {
       lastVmTouchTs = performance.now();
       e.preventDefault();
-      onBallStart(e.touches[0].clientX, e.touches[0].clientY, e);
+      if (bTouchId !== null) return;
+      const t = e.changedTouches[0];
+      if (!t) return;
+      bTouchId = t.identifier;
+      onBallStart(t.clientX, t.clientY, e);
     }, { passive: false });
     window.addEventListener('touchmove', (e) => {
-      if (bDown) {
-        lastVmTouchTs = performance.now();
-        onBallMove(e.touches[0].clientX, e.touches[0].clientY, e);
-      }
+      if (bTouchId === null || !bDown) return;
+      const t = Touch.findTouchById(e.changedTouches, bTouchId);
+      if (!t) return;
+      lastVmTouchTs = performance.now();
+      onBallMove(t.clientX, t.clientY, e);
     }, { passive: false });
     window.addEventListener('touchend', (e) => {
-      if (bDown) {
+      if (bTouchId === null || !bDown) return;
+      const t = Touch.findTouchById(e.changedTouches, bTouchId);
+      if (!t) return;
+      lastVmTouchTs = performance.now();
+      e.preventDefault();
+      onBallEnd(false);
+    }, { passive: false });
+    window.addEventListener('touchcancel', (e) => {
+      if (bTouchId === null || !bDown) return;
+      if (Touch.findTouchById(e.changedTouches, bTouchId) || !Touch.findTouchById(e.touches, bTouchId)) {
         lastVmTouchTs = performance.now();
-        e.preventDefault();
-        onBallEnd();
+        onBallEnd(true);
       }
     }, { passive: false });
     ball.addEventListener('mousedown', (e) => {
-      if (performance.now() - lastVmTouchTs < 650) return;
+      if (performance.now() - lastVmTouchTs < 650 || bTouchId !== null) return;
       onBallStart(e.clientX, e.clientY, e);
     });
     window.addEventListener('mousemove', (e) => {
-      if (performance.now() - lastVmTouchTs < 650) return;
+      if (performance.now() - lastVmTouchTs < 650 || bTouchId !== null) return;
       if (bDown) onBallMove(e.clientX, e.clientY, e);
     });
     window.addEventListener('mouseup', () => {
-      if (performance.now() - lastVmTouchTs < 650) return;
-      onBallEnd();
+      if (performance.now() - lastVmTouchTs < 650 || bTouchId !== null) return;
+      onBallEnd(false);
     });
 
     closeBtn.onclick = (e) => {
@@ -723,8 +1393,8 @@
       setExpanded(false);
     };
 
-    // Grip handle: reposition panel cleanly without moving cursor
-    let gDown = null;
+    // Grip handle
+    let gDown = null, gTouchId = null;
     const onGripStart = (cx, cy, ev) => {
       ev.stopPropagation();
       gDown = { cx, cy, x: parseFloat(panel.style.left) || 0, y: parseFloat(panel.style.top) || 0 };
@@ -734,40 +1404,53 @@
       ev.preventDefault();
       placeVm(gDown.x + (cx - gDown.cx), gDown.y + (cy - gDown.cy));
     };
-    const onGripEnd = () => { gDown = null; };
+    const onGripEnd = () => { gDown = null; gTouchId = null; };
     grip.addEventListener('touchstart', (e) => {
       lastVmTouchTs = performance.now();
       e.preventDefault();
-      onGripStart(e.touches[0].clientX, e.touches[0].clientY, e);
+      if (gTouchId !== null) return;
+      const t = e.changedTouches[0];
+      if (!t) return;
+      gTouchId = t.identifier;
+      onGripStart(t.clientX, t.clientY, e);
     }, { passive: false });
     window.addEventListener('touchmove', (e) => {
-      if (gDown) {
-        lastVmTouchTs = performance.now();
-        onGripMove(e.touches[0].clientX, e.touches[0].clientY, e);
-      }
+      if (gTouchId === null || !gDown) return;
+      const t = Touch.findTouchById(e.changedTouches, gTouchId);
+      if (!t) return;
+      lastVmTouchTs = performance.now();
+      onGripMove(t.clientX, t.clientY, e);
     }, { passive: false });
     window.addEventListener('touchend', (e) => {
-      if (gDown) {
+      if (gTouchId === null || !gDown) return;
+      const t = Touch.findTouchById(e.changedTouches, gTouchId);
+      if (!t) return;
+      lastVmTouchTs = performance.now();
+      e.preventDefault();
+      onGripEnd();
+    }, { passive: false });
+    window.addEventListener('touchcancel', (e) => {
+      if (gTouchId === null || !gDown) return;
+      if (Touch.findTouchById(e.changedTouches, gTouchId) || !Touch.findTouchById(e.touches, gTouchId)) {
         lastVmTouchTs = performance.now();
-        e.preventDefault();
         onGripEnd();
       }
     }, { passive: false });
     grip.addEventListener('mousedown', (e) => {
-      if (performance.now() - lastVmTouchTs < 650) return;
+      if (performance.now() - lastVmTouchTs < 650 || gTouchId !== null) return;
       onGripStart(e.clientX, e.clientY, e);
     });
     window.addEventListener('mousemove', (e) => {
-      if (performance.now() - lastVmTouchTs < 650) return;
+      if (performance.now() - lastVmTouchTs < 650 || gTouchId !== null) return;
       if (gDown) onGripMove(e.clientX, e.clientY, e);
     });
     window.addEventListener('mouseup', () => {
-      if (performance.now() - lastVmTouchTs < 650) return;
+      if (performance.now() - lastVmTouchTs < 650 || gTouchId !== null) return;
       onGripEnd();
     });
 
     // Lower pad: smooth relative cursor movement + single/double click
-    let pDown = null, pMoved = false, pLastTap = 0;
+    let pDown = null, pMoved = false, pLastTap = 0, pTouchId = null;
     const onPadStart = (cx, cy, ev) => {
       ev.stopPropagation();
       pDown = { startX: cx, startY: cy, lastX: cx, lastY: cy };
@@ -785,10 +1468,13 @@
         state.touchEngine.moveCursorByDelta(dx, dy);
       }
     };
-    const onPadEnd = () => {
+    const onPadEnd = (isCancel = false) => {
       if (!pDown) return;
+      const wasMoved = pMoved;
       pDown = null;
-      if (!pMoved && state.touchEngine) {
+      pMoved = false;
+      pTouchId = null;
+      if (!isCancel && !wasMoved && state.touchEngine) {
         const now = performance.now();
         if (now - pLastTap < 300) {
           pLastTap = 0;
@@ -802,37 +1488,50 @@
     pad.addEventListener('touchstart', (e) => {
       lastVmTouchTs = performance.now();
       e.preventDefault();
-      onPadStart(e.touches[0].clientX, e.touches[0].clientY, e);
+      if (pTouchId !== null) return;
+      const t = e.changedTouches[0];
+      if (!t) return;
+      pTouchId = t.identifier;
+      onPadStart(t.clientX, t.clientY, e);
     }, { passive: false });
     window.addEventListener('touchmove', (e) => {
-      if (pDown) {
-        lastVmTouchTs = performance.now();
-        onPadMove(e.touches[0].clientX, e.touches[0].clientY, e);
-      }
+      if (pTouchId === null || !pDown) return;
+      const t = Touch.findTouchById(e.changedTouches, pTouchId);
+      if (!t) return;
+      lastVmTouchTs = performance.now();
+      onPadMove(t.clientX, t.clientY, e);
     }, { passive: false });
     window.addEventListener('touchend', (e) => {
-      if (pDown) {
+      if (pTouchId === null || !pDown) return;
+      const t = Touch.findTouchById(e.changedTouches, pTouchId);
+      if (!t) return;
+      lastVmTouchTs = performance.now();
+      e.preventDefault();
+      onPadEnd(false);
+    }, { passive: false });
+    window.addEventListener('touchcancel', (e) => {
+      if (pTouchId === null || !pDown) return;
+      if (Touch.findTouchById(e.changedTouches, pTouchId) || !Touch.findTouchById(e.touches, pTouchId)) {
         lastVmTouchTs = performance.now();
-        e.preventDefault();
-        onPadEnd();
+        onPadEnd(true);
       }
     }, { passive: false });
     pad.addEventListener('mousedown', (e) => {
-      if (performance.now() - lastVmTouchTs < 650) return;
+      if (performance.now() - lastVmTouchTs < 650 || pTouchId !== null) return;
       onPadStart(e.clientX, e.clientY, e);
     });
     window.addEventListener('mousemove', (e) => {
-      if (performance.now() - lastVmTouchTs < 650) return;
+      if (performance.now() - lastVmTouchTs < 650 || pTouchId !== null) return;
       if (pDown) onPadMove(e.clientX, e.clientY, e);
     });
     window.addEventListener('mouseup', () => {
-      if (performance.now() - lastVmTouchTs < 650) return;
-      onPadEnd();
+      if (performance.now() - lastVmTouchTs < 650 || pTouchId !== null) return;
+      onPadEnd(false);
     });
 
-    // Left / Right keys (support press-hold + drag)
+    // Left / Right keys (multi-touch identifier + touchcancel release prevents stuck button)
     const bindVmKey = (el, btnName) => {
-      let kDown = null;
+      let kDown = null, kTouchId = null;
       const start = (cx, cy, ev) => {
         ev.stopPropagation();
         ev.preventDefault();
@@ -853,36 +1552,50 @@
       const end = () => {
         if (!kDown) return;
         kDown = null;
+        kTouchId = null;
         el.classList.remove('pressed');
         state.touchEngine && state.touchEngine.clickAtCursor('up_abs', btnName);
       };
       el.addEventListener('touchstart', (e) => {
         lastVmTouchTs = performance.now();
-        start(e.touches[0].clientX, e.touches[0].clientY, e);
+        if (kTouchId !== null) return;
+        const t = e.changedTouches[0];
+        if (!t) return;
+        kTouchId = t.identifier;
+        start(t.clientX, t.clientY, e);
       }, { passive: false });
       window.addEventListener('touchmove', (e) => {
-        if (kDown) {
-          lastVmTouchTs = performance.now();
-          move(e.touches[0].clientX, e.touches[0].clientY);
-        }
+        if (kTouchId === null || !kDown) return;
+        const t = Touch.findTouchById(e.changedTouches, kTouchId);
+        if (!t) return;
+        lastVmTouchTs = performance.now();
+        move(t.clientX, t.clientY);
       }, { passive: false });
       window.addEventListener('touchend', (e) => {
-        if (kDown) {
+        if (kTouchId === null || !kDown) return;
+        const t = Touch.findTouchById(e.changedTouches, kTouchId);
+        if (!t) return;
+        lastVmTouchTs = performance.now();
+        e.preventDefault();
+        end();
+      }, { passive: false });
+      window.addEventListener('touchcancel', (e) => {
+        if (kTouchId === null || !kDown) return;
+        if (Touch.findTouchById(e.changedTouches, kTouchId) || !Touch.findTouchById(e.touches, kTouchId)) {
           lastVmTouchTs = performance.now();
-          e.preventDefault();
           end();
         }
       }, { passive: false });
       el.addEventListener('mousedown', (e) => {
-        if (performance.now() - lastVmTouchTs < 650) return;
+        if (performance.now() - lastVmTouchTs < 650 || kTouchId !== null) return;
         start(e.clientX, e.clientY, e);
       });
       window.addEventListener('mousemove', (e) => {
-        if (performance.now() - lastVmTouchTs < 650) return;
+        if (performance.now() - lastVmTouchTs < 650 || kTouchId !== null) return;
         if (kDown) move(e.clientX, e.clientY);
       });
       window.addEventListener('mouseup', () => {
-        if (performance.now() - lastVmTouchTs < 650) return;
+        if (performance.now() - lastVmTouchTs < 650 || kTouchId !== null) return;
         end();
       });
     };
@@ -890,7 +1603,7 @@
     bindVmKey(rightBtn, 'right');
 
     // Middle wheel: scroll or tap for middle click
-    let wDown = null, wMoved = false;
+    let wDown = null, wMoved = false, wTouchId = null;
     const onWStart = (cy, ev) => {
       ev.stopPropagation();
       ev.preventDefault();
@@ -904,41 +1617,57 @@
       if (Math.abs(cy - wDown.startY) > 4) wMoved = true;
       if (wMoved) sendControl({ t: 'wheel', dy: Math.round(-dy * 4.5) });
     };
-    const onWEnd = () => {
+    const onWEnd = (isCancel = false) => {
       if (!wDown) return;
+      const wasMoved = wMoved;
       wDown = null;
-      if (!wMoved && state.touchEngine) {
+      wMoved = false;
+      wTouchId = null;
+      if (!isCancel && !wasMoved && state.touchEngine) {
         state.touchEngine.clickAtCursor('click_abs', 'middle');
       }
     };
     wheel.addEventListener('touchstart', (e) => {
       lastVmTouchTs = performance.now();
-      onWStart(e.touches[0].clientY, e);
+      if (wTouchId !== null) return;
+      const t = e.changedTouches[0];
+      if (!t) return;
+      wTouchId = t.identifier;
+      onWStart(t.clientY, e);
     }, { passive: false });
     window.addEventListener('touchmove', (e) => {
-      if (wDown) {
-        lastVmTouchTs = performance.now();
-        onWMove(e.touches[0].clientY);
-      }
+      if (wTouchId === null || !wDown) return;
+      const t = Touch.findTouchById(e.changedTouches, wTouchId);
+      if (!t) return;
+      lastVmTouchTs = performance.now();
+      onWMove(t.clientY);
     }, { passive: false });
     window.addEventListener('touchend', (e) => {
-      if (wDown) {
+      if (wTouchId === null || !wDown) return;
+      const t = Touch.findTouchById(e.changedTouches, wTouchId);
+      if (!t) return;
+      lastVmTouchTs = performance.now();
+      e.preventDefault();
+      onWEnd(false);
+    }, { passive: false });
+    window.addEventListener('touchcancel', (e) => {
+      if (wTouchId === null || !wDown) return;
+      if (Touch.findTouchById(e.changedTouches, wTouchId) || !Touch.findTouchById(e.touches, wTouchId)) {
         lastVmTouchTs = performance.now();
-        e.preventDefault();
-        onWEnd();
+        onWEnd(true);
       }
     }, { passive: false });
     wheel.addEventListener('mousedown', (e) => {
-      if (performance.now() - lastVmTouchTs < 650) return;
+      if (performance.now() - lastVmTouchTs < 650 || wTouchId !== null) return;
       onWStart(e.clientY, e);
     });
     window.addEventListener('mousemove', (e) => {
-      if (performance.now() - lastVmTouchTs < 650) return;
+      if (performance.now() - lastVmTouchTs < 650 || wTouchId !== null) return;
       if (wDown) onWMove(e.clientY);
     });
     window.addEventListener('mouseup', () => {
-      if (performance.now() - lastVmTouchTs < 650) return;
-      onWEnd();
+      if (performance.now() - lastVmTouchTs < 650 || wTouchId !== null) return;
+      onWEnd(false);
     });
 
     window.addEventListener('resize', () => {
@@ -960,12 +1689,12 @@
   // ====== Stream UI & Interactions ======
   let streamUIInitialized = false;
   function initStreamUI() {
-    const defaultMode = localStorage.getItem('nn_default_mode') || 'touch_mode';
-    const sens = parseFloat(localStorage.getItem('nn_sensitivity') || '1.35');
+    const defaultMode = localStorage.getItem('nn_default_mode') || 'pointer_mode';
+    const sens = parseFloat(localStorage.getItem('nn_sensitivity') || '1.45');
 
     if (!streamUIInitialized) {
       streamUIInitialized = true;
-      state.touchEngine = new window.NnTouch.StreamTouchEngine({
+      state.touchEngine = new Touch.StreamTouchEngine({
         stage: $('video-stage'),
         transformEl: $('video-transform'),
         canvasEl: $('nnf2-canvas'),
@@ -977,8 +1706,25 @@
         onThreeFingerSwipe: () => toggleKeyboardDock(),
       });
 
-      state.floatBall = new window.NnTouch.FloatingBallController($('float-ball'), () => {
+      const floatBallEl = $('float-ball');
+      state.floatBall = new Touch.FloatingBallController(floatBallEl, () => {
         $('compact-toolbar').classList.toggle('hidden');
+      });
+      floatBallEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          $('compact-toolbar').classList.toggle('hidden');
+        }
+      });
+
+      const reconnBtn = $('btn-reconnect-now');
+      if (reconnBtn) {
+        reconnBtn.onclick = () => triggerImmediateReconnect();
+      }
+      window.addEventListener('online', () => {
+        if (!$('stream-shell').classList.contains('hidden') && !isStreamConnected() && !state.authFailed) {
+          triggerImmediateReconnect();
+        }
       });
 
       setupVirtualMouse();
@@ -1012,46 +1758,82 @@
       };
 
       const bindCornerBtn = (el, btnName) => {
+        let activeId = null;
+        let mousePressed = false;
+        const releaseTouch = () => {
+          if (activeId === null) return;
+          activeId = null;
+          el.classList.remove('pressed');
+          sendControl({ t: 'mouse_btn', ev: 'up', btn: btnName });
+        };
         el.addEventListener('touchstart', (e) => {
           e.preventDefault(); e.stopPropagation();
+          if (activeId !== null) return;
+          const t = e.changedTouches[0];
+          if (!t) return;
+          activeId = t.identifier;
           el.classList.add('pressed');
           sendControl({ t: 'mouse_btn', ev: 'down', btn: btnName });
         }, { passive: false });
         el.addEventListener('touchend', (e) => {
+          if (activeId === null || !Touch.findTouchById(e.changedTouches, activeId)) return;
           e.preventDefault(); e.stopPropagation();
-          el.classList.remove('pressed');
-          sendControl({ t: 'mouse_btn', ev: 'up', btn: btnName });
+          releaseTouch();
+        }, { passive: false });
+        el.addEventListener('touchcancel', (e) => {
+          if (activeId === null) return;
+          if (Touch.findTouchById(e.changedTouches, activeId) || !Touch.findTouchById(e.touches, activeId)) {
+            releaseTouch();
+          }
         }, { passive: false });
         el.addEventListener('mousedown', (e) => {
           e.stopPropagation();
+          mousePressed = true;
           el.classList.add('pressed');
           sendControl({ t: 'mouse_btn', ev: 'down', btn: btnName });
         });
-        el.addEventListener('mouseup', (e) => {
-          e.stopPropagation();
+        const releaseMouse = (e) => {
+          if (!mousePressed) return;
+          e && e.stopPropagation && e.stopPropagation();
+          mousePressed = false;
           el.classList.remove('pressed');
           sendControl({ t: 'mouse_btn', ev: 'up', btn: btnName });
-        });
+        };
+        el.addEventListener('mouseup', releaseMouse);
+        window.addEventListener('mouseup', releaseMouse);
       };
       bindCornerBtn($('btn-mouse-left'), 'left');
       bindCornerBtn($('btn-mouse-right'), 'right');
       bindCornerBtn($('btn-mouse-mid'), 'middle');
 
       let rollerLastY = 0;
-      let rollerActive = false;
-      $('scroll-roller').addEventListener('touchstart', (e) => {
+      let rollerTouchId = null;
+      const rollerEl = $('scroll-roller');
+      rollerEl.addEventListener('touchstart', (e) => {
         e.preventDefault(); e.stopPropagation();
-        rollerActive = true;
-        rollerLastY = e.touches[0].clientY;
+        if (rollerTouchId !== null) return;
+        const t = e.changedTouches[0];
+        if (!t) return;
+        rollerTouchId = t.identifier;
+        rollerLastY = t.clientY;
       }, { passive: false });
-      $('scroll-roller').addEventListener('touchmove', (e) => {
-        if (!rollerActive) return;
+      rollerEl.addEventListener('touchmove', (e) => {
+        if (rollerTouchId === null) return;
+        const t = Touch.findTouchById(e.changedTouches, rollerTouchId);
+        if (!t) return;
         e.preventDefault(); e.stopPropagation();
-        const dy = e.touches[0].clientY - rollerLastY;
-        rollerLastY = e.touches[0].clientY;
+        const dy = t.clientY - rollerLastY;
+        rollerLastY = t.clientY;
         sendControl({ t: 'wheel', dy: Math.round(-dy * 6) });
       }, { passive: false });
-      $('scroll-roller').addEventListener('touchend', () => { rollerActive = false; });
+      const endRoller = (e) => {
+        if (rollerTouchId === null) return;
+        if (Touch.findTouchById(e.changedTouches, rollerTouchId) || !Touch.findTouchById(e.touches, rollerTouchId)) {
+          rollerTouchId = null;
+        }
+      };
+      rollerEl.addEventListener('touchend', endRoller);
+      rollerEl.addEventListener('touchcancel', endRoller);
 
       setupKeyboardDock();
       setupControlCenter();
@@ -1083,6 +1865,7 @@
 
     state.touchEngine.sensitivity = sens;
     setControlMode(defaultMode);
+    applyHostPlatformUI(state.hostPlatform);
     $('stats-hud').classList.toggle('hidden', !state.showHud);
     setSwitchState($('sw-thumb-mouse'), state.showThumbMouse);
     setSwitchState($('sw-corner-btns'), state.showCornerBtns);
@@ -1100,6 +1883,11 @@
     };
     $('hud-mode').textContent = labelMap[mode] || mode;
     $('tb-mode-label').textContent = mode === 'touch_mode' ? '屏幕触控' : mode === 'pointer_mode' ? '鼠标指针' : '游戏键';
+    const tbModeIco = $('tb-mode-ico');
+    if (tbModeIco) {
+      const icoKind = mode === 'touch_mode' ? 'touch' : (mode === 'mode_vk' ? 'gamepad' : 'pointer');
+      tbModeIco.replaceChildren(createActionSvg(icoKind, 16));
+    }
 
     document.querySelectorAll('#cc-mode-tabs .seg-btn').forEach((b) => {
       b.classList.toggle('active', b.dataset.mode === mode);
@@ -1121,7 +1909,13 @@
     state.audioMuted = !state.audioMuted;
     v.muted = state.audioMuted;
     $('cc-audio').classList.toggle('active', !state.audioMuted);
-    $('tb-audio-ico').textContent = state.audioMuted ? '🔇' : '🔊';
+    const audioBox = $('tb-audio-ico');
+    if (audioBox) {
+      const offSvg = audioBox.querySelector('.ico-vol-off');
+      const onSvg = audioBox.querySelector('.ico-vol-on');
+      if (offSvg) offSvg.classList.toggle('hidden', !state.audioMuted);
+      if (onSvg) onSvg.classList.toggle('hidden', state.audioMuted);
+    }
     $('tb-audio-label').textContent = state.audioMuted ? '静音' : '声音';
     showToast(state.audioMuted ? '已静音' : '已开启声音');
   }
@@ -1179,7 +1973,18 @@
       const st = state.mods[m] || 0;
       btn.classList.toggle('sticky', st === 1);
       btn.classList.toggle('locked', st === 2);
+      btn.setAttribute('aria-pressed', st > 0 ? 'true' : 'false');
     });
+  }
+
+  function sendComboButton(btn) {
+    const key = btn.dataset.comboKey;
+    const extraMods = (btn.dataset.comboMods || '').split(',').map((s) => s.trim()).filter(Boolean);
+    const mergedMods = Array.from(new Set([...activeModifiersList(), ...extraMods]));
+    if (key) {
+      sendControl({ t: 'key', k: key, ev: 'tap', mods: mergedMods });
+      consumeStickyModifiers();
+    }
   }
 
   function setupKeyboardDock() {
@@ -1187,9 +1992,14 @@
       const mod = btn.dataset.mod;
       let timer = null;
       let didLock = false;
+      let touchId = null;
       const onStart = (e) => {
         e.preventDefault();
+        if (touchId !== null) return;
+        const t = e.changedTouches && e.changedTouches[0];
+        touchId = t ? t.identifier : 0;
         didLock = false;
+        clearTimeout(timer);
         timer = setTimeout(() => {
           didLock = true;
           state.mods[mod] = state.mods[mod] === 2 ? 0 : 2;
@@ -1197,15 +2007,23 @@
         }, 300);
       };
       const onEnd = (e) => {
+        if (touchId === null) return;
+        if (e.changedTouches && !Touch.findTouchById(e.changedTouches, touchId)) return;
         e.preventDefault();
+        touchId = null;
         clearTimeout(timer);
         if (!didLock) {
           state.mods[mod] = state.mods[mod] > 0 ? 0 : 1;
           refreshModifierUI();
         }
       };
+      const onCancel = () => {
+        touchId = null;
+        clearTimeout(timer);
+      };
       btn.addEventListener('touchstart', onStart, { passive: false });
       btn.addEventListener('touchend', onEnd, { passive: false });
+      btn.addEventListener('touchcancel', onCancel, { passive: false });
       btn.addEventListener('click', (e) => {
         if (e.detail === 0) return;
         state.mods[mod] = state.mods[mod] > 0 ? 0 : 1;
@@ -1223,6 +2041,15 @@
 
     document.querySelectorAll('.kb-macro').forEach((btn) => {
       btn.onclick = () => sendControl({ t: 'shortcut', a: btn.dataset.macro });
+    });
+
+    document.querySelectorAll('.kb-combo').forEach((btn) => {
+      btn.onclick = () => {
+        sendComboButton(btn);
+        if (btn.closest('#cc-subpanel-shortcuts')) {
+          showToast(`已发送: ${btn.textContent}`);
+        }
+      };
     });
 
     const inp = $('ime-input');
@@ -1282,18 +2109,18 @@
       const res = await fetch('/nn/assets/keyboard/remote_keyboard_main_win.json');
       const data = await res.json();
       const grid = $('full-kb-grid');
-      grid.innerHTML = '';
+      grid.replaceChildren();
       (data.keyRowList || []).forEach((row) => {
         const rowEl = document.createElement('div');
         rowEl.className = 'full-kb-row';
         (row.keyItemList || []).forEach((item) => {
           const kbtn = document.createElement('button');
+          kbtn.type = 'button';
           kbtn.className = 'full-kb-key' + (item.style === 'functional' ? ' fn' : '');
           kbtn.style.flex = String(item.width || 1);
           kbtn.textContent = item.displayName || '';
           kbtn.onclick = () => {
             const mods = activeModifiersList();
-            // 符号面板直接显示 shifted 字符（!@#…），按键时必须带上 Shift
             if (item.forceShift && !mods.includes('SHIFT')) mods.push('SHIFT');
             if (item.keyCode) {
               sendControl({ t: 'key', k: item.keyCode, ev: 'tap', mods });
@@ -1316,7 +2143,7 @@
       const plans = await res.json();
       const plan = plans[0];
       const layer = $('vk-layer');
-      layer.innerHTML = '';
+      layer.replaceChildren();
 
       (plan.virtual_keys || []).forEach((vk) => {
         const rx = vk.icon?.position?.rel_x ?? 50;
@@ -1334,6 +2161,7 @@
           pad.appendChild(knob);
 
           let activeKeys = new Set();
+          let joyTouchId = null;
           const updateDir = (cx, cy) => {
             const box = pad.getBoundingClientRect();
             const dx = cx - (box.left + box.width / 2);
@@ -1353,29 +2181,71 @@
             activeKeys = next;
           };
           const clearDir = () => {
+            joyTouchId = null;
             knob.style.transform = '';
             for (const k of activeKeys) sendControl({ t: 'key', k, ev: 'up' });
             activeKeys.clear();
           };
-          pad.addEventListener('touchstart', (e) => { e.preventDefault(); e.stopPropagation(); updateDir(e.touches[0].clientX, e.touches[0].clientY); }, { passive: false });
-          pad.addEventListener('touchmove', (e) => { e.preventDefault(); e.stopPropagation(); updateDir(e.touches[0].clientX, e.touches[0].clientY); }, { passive: false });
-          pad.addEventListener('touchend', (e) => { e.stopPropagation(); clearDir(); });
+          pad.addEventListener('touchstart', (e) => {
+            e.preventDefault(); e.stopPropagation();
+            if (joyTouchId !== null) return;
+            const t = e.changedTouches[0];
+            if (!t) return;
+            joyTouchId = t.identifier;
+            updateDir(t.clientX, t.clientY);
+          }, { passive: false });
+          pad.addEventListener('touchmove', (e) => {
+            if (joyTouchId === null) return;
+            const t = Touch.findTouchById(e.changedTouches, joyTouchId);
+            if (!t) return;
+            e.preventDefault(); e.stopPropagation();
+            updateDir(t.clientX, t.clientY);
+          }, { passive: false });
+          const endJoy = (e) => {
+            if (joyTouchId === null) return;
+            if (Touch.findTouchById(e.changedTouches, joyTouchId) || !Touch.findTouchById(e.touches, joyTouchId)) {
+              e.stopPropagation();
+              clearDir();
+            }
+          };
+          pad.addEventListener('touchend', endJoy);
+          pad.addEventListener('touchcancel', endJoy);
           layer.appendChild(pad);
         } else if (vk.type === 'single_key') {
           const btn = document.createElement('button');
+          btn.type = 'button';
           btn.className = 'vk-btn';
           btn.style.left = `${rx}%`;
           btn.style.top = `${ry}%`;
           btn.style.width = `${r * 2}px`;
           btn.style.height = `${r * 2}px`;
           btn.textContent = vk.display_name || vk.label;
+          let btnTouchId = null;
           const sendKey = (ev) => {
             if (vk.label === 'MOUSE_PRIMARY') sendControl({ t: 'mouse_btn', ev, btn: 'left' });
             else if (vk.label === 'MOUSE_SECONDARY') sendControl({ t: 'mouse_btn', ev, btn: 'right' });
             else sendControl({ t: 'key', k: vk.label.replace('_LEFT', ''), ev });
           };
-          btn.addEventListener('touchstart', (e) => { e.preventDefault(); e.stopPropagation(); btn.classList.add('pressed'); sendKey('down'); }, { passive: false });
-          btn.addEventListener('touchend', (e) => { e.preventDefault(); e.stopPropagation(); btn.classList.remove('pressed'); sendKey('up'); }, { passive: false });
+          btn.addEventListener('touchstart', (e) => {
+            e.preventDefault(); e.stopPropagation();
+            if (btnTouchId !== null) return;
+            const t = e.changedTouches[0];
+            if (!t) return;
+            btnTouchId = t.identifier;
+            btn.classList.add('pressed');
+            sendKey('down');
+          }, { passive: false });
+          const endBtn = (e) => {
+            if (btnTouchId === null) return;
+            if (Touch.findTouchById(e.changedTouches, btnTouchId) || !Touch.findTouchById(e.touches, btnTouchId)) {
+              e.preventDefault(); e.stopPropagation();
+              btnTouchId = null;
+              btn.classList.remove('pressed');
+              sendKey('up');
+            }
+          };
+          btn.addEventListener('touchend', endBtn, { passive: false });
+          btn.addEventListener('touchcancel', endBtn, { passive: false });
           layer.appendChild(btn);
         }
       });
@@ -1451,8 +2321,10 @@
 
     $('btn-adapt-phone').onclick = () => adaptPhoneResolution();
     $('btn-restore-res').onclick = async () => {
-      const r = await apiFetch('/displays/mode', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'restore' }) });
-      showToast(r.ok ? '已恢复电脑原始分辨率' : '恢复失败');
+      try {
+        const r = await apiFetch('/displays/mode', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'restore' }) });
+        showToast(r.ok ? '已恢复电脑原始分辨率' : '恢复失败');
+      } catch (e) { showToast('恢复分辨率失败'); }
     };
     $('btn-reset-zoom').onclick = () => state.touchEngine.resetZoom();
 
@@ -1505,24 +2377,30 @@
     };
 
     $('btn-pull-clip').onclick = async () => {
-      const res = await apiFetch('/clipboard');
-      if (navigator.clipboard && res.text) {
-        navigator.clipboard.writeText(res.text).catch(() => {});
-      }
-      showToast(res.text ? `已复制: ${res.text.slice(0, 28)}` : '电脑剪贴板为空');
+      try {
+        const res = await apiFetch('/clipboard');
+        if (navigator.clipboard && res.text) {
+          navigator.clipboard.writeText(res.text).catch(() => {});
+        }
+        showToast(res.text ? `已复制: ${res.text.slice(0, 28)}` : '电脑剪贴板为空');
+      } catch (e) { showToast('读取剪贴板失败'); }
     };
     $('btn-push-clip').onclick = async () => {
       const val = $('clip-push-input').value;
       if (!val) return;
-      await apiFetch('/clipboard', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: val }) });
-      $('clip-push-input').value = '';
-      showToast('已推送至电脑剪贴板');
+      try {
+        await apiFetch('/clipboard', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: val }) });
+        $('clip-push-input').value = '';
+        showToast('已推送至电脑剪贴板');
+      } catch (e) { showToast('推送剪贴板失败'); }
     };
 
     document.querySelectorAll('.sys-act').forEach((b) => {
       b.onclick = async () => {
-        await apiFetch('/system/action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: b.dataset.act }) });
-        showToast(`已执行: ${b.textContent}`);
+        try {
+          await apiFetch('/system/action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: b.dataset.act }) });
+          showToast(`已执行: ${b.textContent}`);
+        } catch (e) { showToast('指令执行失败'); }
       };
     });
   }
@@ -1530,9 +2408,10 @@
   function renderDisplayList(displays) {
     const box = $('cc-display-list');
     if (!box) return;
-    box.innerHTML = '';
+    box.replaceChildren();
     displays.forEach((d, idx) => {
       const btn = document.createElement('button');
+      btn.type = 'button';
       btn.className = 'chip-btn' + (idx === state.displayIndex ? ' active' : '');
       btn.textContent = `屏幕 ${idx + 1} (${d.width}×${d.height})`;
       btn.onclick = () => {
@@ -1558,7 +2437,26 @@
     } catch (e) {}
   }
 
-  // ====== File Browser ======
+  // ====== File Browser (XSS-safe pure DOM + Header-authenticated Blob download) ======
+  async function downloadRemoteFile(item) {
+    try {
+      showToast(`正在下载: ${item.name}`);
+      const res = await apiFetch(`/files/download?path=${encodeURIComponent(item.path)}`);
+      const blob = await res.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objUrl;
+      a.download = item.name || 'download';
+      a.rel = 'noopener noreferrer';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(objUrl), 60000);
+    } catch (e) {
+      showToast(`下载失败: ${item.name}`);
+    }
+  }
+
   async function loadFiles(path = '') {
     try {
       const data = await apiFetch(`/files/list?path=${encodeURIComponent(path)}`);
@@ -1568,9 +2466,10 @@
 
       if (data.shortcuts) {
         const bar = $('file-shortcuts');
-        bar.innerHTML = '';
+        bar.replaceChildren();
         data.shortcuts.forEach((sc) => {
           const b = document.createElement('button');
+          b.type = 'button';
           b.className = 'chip-btn';
           b.textContent = sc.name;
           b.onclick = () => loadFiles(sc.path);
@@ -1579,24 +2478,37 @@
       }
 
       const list = $('file-list');
-      list.innerHTML = '';
+      list.replaceChildren();
       (data.entries || []).forEach((item) => {
-        const row = document.createElement('div');
+        const row = document.createElement('button');
+        row.type = 'button';
         row.className = 'file-row';
-        const left = document.createElement('div');
+
+        const left = document.createElement('span');
         left.className = 'file-row-left';
-        left.innerHTML = `<span>${item.is_dir ? '📁' : '📄'}</span><span class="file-name">${item.name}</span>`;
+
+        const icoWrap = document.createElement('span');
+        icoWrap.className = 'file-ico' + (item.is_dir ? ' is-dir' : '');
+        icoWrap.appendChild(createActionSvg(item.is_dir ? 'folder' : 'file', 16));
+
+        const nameSpan = document.createElement('span');
+        nameSpan.className = 'file-name';
+        nameSpan.textContent = item.name || '';
+
+        left.appendChild(icoWrap);
+        left.appendChild(nameSpan);
+
         const right = document.createElement('span');
         right.className = 'file-size';
         right.textContent = item.is_dir ? '打开 ›' : formatBytes(item.size);
+
         row.appendChild(left);
         row.appendChild(right);
         row.onclick = () => {
           if (item.is_dir) {
             loadFiles(item.path);
           } else {
-            const dlUrl = `${apiPrefix()}/files/download?path=${encodeURIComponent(item.path)}&token=${encodeURIComponent(state.token)}`;
-            window.open(dlUrl, '_blank');
+            downloadRemoteFile(item);
           }
         };
         list.appendChild(row);
@@ -1607,10 +2519,11 @@
   }
 
   function formatBytes(b) {
-    if (b < 1024) return `${b} B`;
-    if (b < 1048576) return `${(b / 1024).toFixed(1)} KB`;
-    if (b < 1073741824) return `${(b / 1048576).toFixed(1)} MB`;
-    return `${(b / 1073741824).toFixed(2)} GB`;
+    const n = Number(b) || 0;
+    if (n < 1024) return `${n} B`;
+    if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
+    if (n < 1073741824) return `${(n / 1048576).toFixed(1)} MB`;
+    return `${(n / 1073741824).toFixed(2)} GB`;
   }
 
   function switchTab(tabId) {
@@ -1619,16 +2532,119 @@
     if (tabId === 'tab-files' && state.token) loadFiles(state.currentDir);
   }
 
+  function setupPairImportUI() {
+    const openBtn = $('btn-open-pair-import');
+    const panel = $('pair-import-panel');
+    const codeInput = $('pair-code-input');
+    const aliasInput = $('pair-alias-input');
+    const previewEl = $('pair-preview');
+    const submitBtn = $('btn-pair-import-submit');
+    const cancelBtn = $('btn-pair-import-cancel');
+
+    const setPanelOpen = (open) => {
+      if (!panel || !openBtn) return;
+      panel.classList.toggle('hidden', !open);
+      openBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      if (open && codeInput) {
+        setTimeout(() => codeInput.focus(), 20);
+      }
+    };
+
+    const updateLivePreview = () => {
+      if (!previewEl || !codeInput) return;
+      const val = codeInput.value.trim();
+      if (!val) {
+        previewEl.classList.add('hidden');
+        previewEl.classList.remove('error', 'ok');
+        previewEl.textContent = '';
+        return;
+      }
+      try {
+        const parsed = Pair.decodePairCode(val);
+        const parts = [`主机: ${parsed.name || '未命名'}`];
+        if (parsed.lan.length) parts.push(`局域网: ${parsed.lan.join(', ')}`);
+        if (parsed.relay) parts.push('含加密中继');
+        previewEl.textContent = parts.join(' · ');
+        previewEl.classList.remove('hidden', 'error');
+        previewEl.classList.add('ok');
+        if (aliasInput && !aliasInput.value && parsed.name) {
+          aliasInput.placeholder = `备注名（默认: ${parsed.name}）`;
+        }
+      } catch (e) {
+        previewEl.textContent = e.message || '配对码格式无效';
+        previewEl.classList.remove('hidden', 'ok');
+        previewEl.classList.add('error');
+      }
+    };
+
+    if (openBtn) {
+      openBtn.onclick = () => setPanelOpen(panel.classList.contains('hidden'));
+    }
+    if (cancelBtn) {
+      cancelBtn.onclick = () => setPanelOpen(false);
+    }
+    if (codeInput) {
+      codeInput.addEventListener('input', updateLivePreview);
+    }
+    if (submitBtn) {
+      submitBtn.onclick = () => {
+        try {
+          const alias = aliasInput ? aliasInput.value.trim() : '';
+          importPairCodeFromText(codeInput.value, alias || undefined);
+          codeInput.value = '';
+          if (aliasInput) aliasInput.value = '';
+          updateLivePreview();
+          setPanelOpen(false);
+        } catch (e) {
+          showToast(e.message || '配对码解析失败');
+        }
+      };
+    }
+
+    // Tab 4 设置页快捷配对码导入 & 复制当前配对码
+    const cfgPairBtn = $('btn-cfg-import-pair');
+    const cfgPairInput = $('cfg-pair-code');
+    if (cfgPairBtn && cfgPairInput) {
+      cfgPairBtn.onclick = () => {
+        try {
+          importPairCodeFromText(cfgPairInput.value);
+          cfgPairInput.value = '';
+          switchTab('tab-device');
+        } catch (e) {
+          showToast(e.message || '配对码解析失败');
+        }
+      };
+    }
+    const copyPairBtn = $('btn-cfg-copy-pair');
+    if (copyPairBtn) {
+      copyPairBtn.onclick = () => {
+        const active = deviceStore.getActive();
+        const code = active ? (active.pairCode || Pair.encodePairCode(active)) : '';
+        if (!code) {
+          showToast('当前尚未配置有效设备');
+          return;
+        }
+        if (navigator.clipboard) navigator.clipboard.writeText(code).catch(() => {});
+        showToast('已复制 nn1: 配对码（含令牌，请妥善保管）');
+      };
+    }
+  }
+
   function initHome() {
     document.querySelectorAll('.nav-item').forEach((btn) => {
       btn.onclick = () => switchTab(btn.dataset.tab);
     });
 
+    setupPairImportUI();
+    syncActiveDeviceToState();
+
     $('btn-enter-desktop').onclick = () => enterDesktop();
     $('btn-quick-files').onclick = () => switchTab('tab-files');
     $('btn-quick-lock').onclick = async () => {
-      await apiFetch('/system/action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'lock_screen' }) });
-      showToast('已发送锁屏指令');
+      try {
+        await apiFetch('/system/action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'lock_screen' }) });
+        showToast('已发送锁屏指令');
+      } catch (e) { showToast('锁屏指令发送失败'); }
     };
     $('btn-quick-more').onclick = () => switchTab('tab-profile');
     $('btn-refresh-preview').onclick = () => refreshPreview();
@@ -1638,32 +2654,55 @@
     $('file-upload-input').onchange = async (e) => {
       const files = Array.from(e.target.files || []);
       if (!files.length) return;
-      $('upload-progress').classList.remove('hidden');
-      for (let i = 0; i < files.length; i++) {
-        const f = files[i];
-        $('upload-status-text').textContent = `正在上传 (${i + 1}/${files.length}): ${f.name}`;
-        $('upload-progress-fill').style.width = `${Math.round(((i + 0.5) / files.length) * 100)}%`;
-        const fd = new FormData();
-        fd.append('file', f);
-        await apiFetch('/files/upload', { method: 'POST', body: fd });
+      const progressBox = $('upload-progress');
+      const statusText = $('upload-status-text');
+      const fillEl = $('upload-progress-fill');
+      progressBox.classList.remove('hidden');
+      fillEl.style.width = '0%';
+      let uploaded = 0;
+      try {
+        for (let i = 0; i < files.length; i++) {
+          const f = files[i];
+          statusText.textContent = `正在上传 (${i + 1}/${files.length}): ${f.name}`;
+          fillEl.style.width = `${Math.round(((i + 0.5) / files.length) * 100)}%`;
+          const fd = new FormData();
+          fd.append('file', f);
+          await apiFetch('/files/upload', { method: 'POST', body: fd });
+          uploaded += 1;
+        }
+        fillEl.style.width = '100%';
+        statusText.textContent = `已上传 ${uploaded} 个文件`;
+        loadFiles(state.currentDir);
+        showToast('上传完成');
+      } catch (err) {
+        showToast(`上传中断（已完成 ${uploaded}/${files.length}）`);
+      } finally {
+        e.target.value = '';
+        setTimeout(() => {
+          progressBox.classList.add('hidden');
+          fillEl.style.width = '0%';
+        }, 900);
       }
-      $('upload-progress-fill').style.width = '100%';
-      setTimeout(() => $('upload-progress').classList.add('hidden'), 1000);
-      loadFiles(state.currentDir);
-      showToast('上传完成');
-      e.target.value = '';
     };
 
     $('btn-copy-link').onclick = () => {
-      const link = `${window.location.origin}/nn/?token=${encodeURIComponent(state.token)}`;
+      if (!state.token) {
+        showToast('请先导入配对码或填写 Token');
+        return;
+      }
+      const active = deviceStore.getActive();
+      const pairCode = active ? (active.pairCode || Pair.encodePairCode(active)) : '';
+      // 使用 URL fragment (#pair= / #token=) 避免 Token 泄露给服务端日志或 Referer
+      const frag = pairCode
+        ? `#pair=${encodeURIComponent(pairCode)}`
+        : `#token=${encodeURIComponent(state.token)}`;
+      const link = `${window.location.origin}/nn/${frag}`;
       if (navigator.clipboard) navigator.clipboard.writeText(link).catch(() => {});
-      showToast('已复制直连链接');
+      showToast('已复制安全直连链接（打开后自动清除地址栏）');
     };
 
-    $('cfg-token').value = state.token;
-    $('cfg-lan-host').value = state.lanHost;
-    $('cfg-default-mode').value = localStorage.getItem('nn_default_mode') || 'touch_mode';
-    const sensVal = localStorage.getItem('nn_sensitivity') || '1.35';
+    $('cfg-default-mode').value = localStorage.getItem('nn_default_mode') || 'pointer_mode';
+    const sensVal = localStorage.getItem('nn_sensitivity') || '1.45';
     $('cfg-sensitivity').value = sensVal;
     $('cfg-sens-val').textContent = `${sensVal}x（含非线性加速）`;
     setSwitchState($('sw-auto-adapt'), state.autoAdapt);
@@ -1681,15 +2720,40 @@
       setSwitchState($('sw-default-hud'), state.showHud);
     };
     $('btn-save-settings').onclick = () => {
-      state.token = $('cfg-token').value.trim();
-      state.lanHost = $('cfg-lan-host').value.trim();
-      localStorage.setItem('nn_token', state.token);
-      localStorage.setItem('nn_lan_host', state.lanHost);
+      const rawToken = $('cfg-token').value.trim();
+      const rawLan = $('cfg-lan-host').value.trim();
+      const rawRelay = $('cfg-relay-url') ? $('cfg-relay-url').value.trim() : '';
+
       localStorage.setItem('nn_default_mode', $('cfg-default-mode').value);
       localStorage.setItem('nn_sensitivity', $('cfg-sensitivity').value);
       localStorage.setItem('nn_auto_adapt', state.autoAdapt ? '1' : '0');
       localStorage.setItem('nn_show_hud', state.showHud ? '1' : '0');
-      showToast('设置已保存，正在重连...');
+
+      // 兼容用户在 Token 框直接粘贴 nn1: 配对码
+      if (/^nn1:/i.test(rawToken)) {
+        try {
+          importPairCodeFromText(rawToken);
+          return;
+        } catch (e) {
+          showToast(e.message || '配对码解析失败');
+          return;
+        }
+      }
+
+      if (rawRelay && !Pair.validateRelayUrl(rawRelay)) {
+        showToast('中继地址格式无效，必须为 https:// 地址');
+        return;
+      }
+
+      deviceStore.upsertManual({
+        token: rawToken,
+        lanHost: rawLan,
+        relay: rawRelay,
+      });
+      state.baseApiUrl = '';
+      state.hostInfo = null;
+      syncActiveDeviceToState();
+      showToast('设置已保存，正在并发测速...');
       probeBestRoute();
     };
 
@@ -1714,7 +2778,7 @@
       };
     }
 
-    // Keyboard accessibility: Escape closes Control Center / toolbar
+    // Keyboard accessibility: Escape closes Control Center / toolbar / import panel
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         const cc = $('control-center-backdrop');
@@ -1722,6 +2786,23 @@
           cc.classList.add('hidden');
           const fb = $('float-ball');
           if (fb) fb.focus();
+          return;
+        }
+        const tb = $('compact-toolbar');
+        if (tb && !tb.classList.contains('hidden')) {
+          tb.classList.add('hidden');
+          const fb = $('float-ball');
+          if (fb) fb.focus();
+          return;
+        }
+        const pairPanel = $('pair-import-panel');
+        if (pairPanel && !pairPanel.classList.contains('hidden')) {
+          pairPanel.classList.add('hidden');
+          const openBtn = $('btn-open-pair-import');
+          if (openBtn) {
+            openBtn.setAttribute('aria-expanded', 'false');
+            openBtn.focus();
+          }
         }
       }
     });
@@ -1729,13 +2810,17 @@
     if (IS_EMBED) {
       $('home-shell').classList.add('hidden');
       $('stream-shell').classList.remove('hidden');
-      ['float-ball', 'compact-toolbar', 'mouse-corner-layer', 'vm-ball', 'vm-panel', 'stats-hud', 'toast', 'virtual-cursor'].forEach((id) => {
+      ['float-ball', 'compact-toolbar', 'mouse-corner-layer', 'vm-ball', 'vm-panel', 'stats-hud', 'toast', 'virtual-cursor', 'reconnect-banner'].forEach((id) => {
         if ($(id)) $(id).style.display = 'none';
       });
       state.displayIndex = parseInt(urlParams.get('display') || '0', 10) || 0;
       state.fps = parseInt(urlParams.get('fps') || '60', 10) || 60;
       state.maxWidth = parseInt(urlParams.get('max_width') || '1920', 10) || 1920;
-      if (urlParams.get('api_prefix')) state.baseApiUrl = urlParams.get('api_prefix');
+      const rawApiPrefix = urlParams.get('api_prefix');
+      if (rawApiPrefix) {
+        const safePrefix = Pair.sanitizeEmbedApiPrefix(rawApiPrefix, window.location);
+        if (safePrefix) state.baseApiUrl = safePrefix;
+      }
       window.NnNativeBridge = {
         sendControl: (obj) => sendControl(obj),
         setConfig: (disp, fps, maxW, bitrateBps) => {
@@ -1754,9 +2839,10 @@
       connectControlWs();
       startNnf2Stream();
     } else {
+      if (startupNotice) showToast(startupNotice);
       probeBestRoute();
       state.previewTimer = setInterval(refreshPreview, 6000);
-      if (urlParams.get('autostream') === '1' && state.token) {
+      if (urlAuth.autostream && state.token) {
         setTimeout(() => enterDesktop(), 350);
       }
     }
