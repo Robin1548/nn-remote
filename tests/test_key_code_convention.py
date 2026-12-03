@@ -11,34 +11,39 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "host"))
 
-import win_input  # noqa: E402
-
 VK_RETURN = 0x0D
 VK_A = 0x41
 VK_B = 0x42
 
 
+@unittest.skipUnless(sys.platform == "win32", "Requires Windows user32")
 class KeyCodeConventionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import win_input
+
+        cls.win_input = win_input
+
     def test_integer_is_android_keycode(self):
-        self.assertEqual(win_input.resolve_vk(66), VK_RETURN)  # KEYCODE_ENTER
-        self.assertEqual(win_input.resolve_vk(29), VK_A)       # KEYCODE_A
-        self.assertEqual(win_input.resolve_vk("66"), VK_RETURN)
+        self.assertEqual(self.win_input.resolve_vk(66), VK_RETURN)  # KEYCODE_ENTER
+        self.assertEqual(self.win_input.resolve_vk(29), VK_A)       # KEYCODE_A
+        self.assertEqual(self.win_input.resolve_vk("66"), VK_RETURN)
 
     def test_hex_string_is_windows_vk(self):
-        self.assertEqual(win_input.resolve_vk("0x42"), VK_B)
-        self.assertEqual(win_input.resolve_vk("0X0D"), VK_RETURN)
+        self.assertEqual(self.win_input.resolve_vk("0x42"), VK_B)
+        self.assertEqual(self.win_input.resolve_vk("0X0D"), VK_RETURN)
 
     def test_integer_vk_is_not_a_windows_vk(self):
         # 非 Android 客户端若误发整数 VK_B（0x42 = 66），会被当成 Android Enter。
-        self.assertNotEqual(win_input.resolve_vk(VK_B), VK_B)
-        self.assertEqual(win_input.resolve_vk(VK_B), VK_RETURN)
+        self.assertNotEqual(self.win_input.resolve_vk(VK_B), VK_B)
+        self.assertEqual(self.win_input.resolve_vk(VK_B), VK_RETURN)
 
     def test_key_names(self):
-        self.assertEqual(win_input.resolve_vk("ENTER"), VK_RETURN)
-        self.assertEqual(win_input.resolve_vk("vk_return"), VK_RETURN)
-        self.assertEqual(win_input.resolve_vk("a"), VK_A)
-        self.assertEqual(win_input.resolve_vk("F5"), 0x74)
-        self.assertIsNone(win_input.resolve_vk("not-a-key"))
+        self.assertEqual(self.win_input.resolve_vk("ENTER"), VK_RETURN)
+        self.assertEqual(self.win_input.resolve_vk("vk_return"), VK_RETURN)
+        self.assertEqual(self.win_input.resolve_vk("a"), VK_A)
+        self.assertEqual(self.win_input.resolve_vk("F5"), 0x74)
+        self.assertIsNone(self.win_input.resolve_vk("not-a-key"))
 
 
 if __name__ == "__main__":
