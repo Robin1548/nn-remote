@@ -71,6 +71,8 @@
 
     _bind() {
       this._lastTouchTs = 0;
+      let activeTouchId = null;
+      const findTouch = (touches) => Array.from(touches).find((touch) => touch.identifier === activeTouchId);
       const onDown = (cx, cy, ev) => {
         ev.stopPropagation();
         this._wake();
@@ -98,13 +100,13 @@
         }
       };
 
-      const onUp = () => {
+      const onUp = (cancelled = false) => {
         if (!this.downTime) return;
         const elapsed = performance.now() - this.downTime;
         this.downTime = 0;
-        if (!this.dragging && elapsed < 450) {
+        if (!this.dragging && (cancelled || elapsed < 450)) {
           this._scheduleIdle();
-          this.onTap && this.onTap();
+          if (!cancelled && this.onTap) this.onTap();
           return;
         }
         this.dragging = false;
@@ -114,32 +116,38 @@
       this.el.addEventListener('touchstart', (e) => {
         this._lastTouchTs = performance.now();
         e.preventDefault();
-        if (e.touches.length === 1) onDown(e.touches[0].clientX, e.touches[0].clientY, e);
+        if (activeTouchId === null && e.touches.length === 1) {
+          const touch = e.touches[0];
+          activeTouchId = touch.identifier;
+          onDown(touch.clientX, touch.clientY, e);
+        }
       }, { passive: false });
       window.addEventListener('touchmove', (e) => {
-        if (this.downTime && e.touches.length === 1) {
-          this._lastTouchTs = performance.now();
-          onMove(e.touches[0].clientX, e.touches[0].clientY, e);
-        }
+        const touch = findTouch(e.touches);
+        if (!touch) return;
+        this._lastTouchTs = performance.now();
+        onMove(touch.clientX, touch.clientY, e);
       }, { passive: false });
-      window.addEventListener('touchend', (e) => {
-        if (this.downTime) {
-          this._lastTouchTs = performance.now();
-          e.preventDefault();
-          onUp();
-        }
-      }, { passive: false });
+      const finishTouch = (e, cancelled) => {
+        if (!findTouch(e.changedTouches)) return;
+        activeTouchId = null;
+        this._lastTouchTs = performance.now();
+        e.preventDefault();
+        onUp(cancelled);
+      };
+      window.addEventListener('touchend', (e) => finishTouch(e, false), { passive: false });
+      window.addEventListener('touchcancel', (e) => finishTouch(e, true), { passive: false });
 
       this.el.addEventListener('mousedown', (e) => {
-        if (performance.now() - this._lastTouchTs < 650) return;
+        if (activeTouchId !== null || performance.now() - this._lastTouchTs < 650) return;
         onDown(e.clientX, e.clientY, e);
       });
       window.addEventListener('mousemove', (e) => {
-        if (performance.now() - this._lastTouchTs < 650) return;
+        if (activeTouchId !== null || performance.now() - this._lastTouchTs < 650) return;
         if (this.downTime) onMove(e.clientX, e.clientY, e);
       });
       window.addEventListener('mouseup', () => {
-        if (performance.now() - this._lastTouchTs < 650) return;
+        if (activeTouchId !== null || performance.now() - this._lastTouchTs < 650) return;
         if (this.downTime) onUp();
       });
       window.addEventListener('resize', () => this._applySavedPos());
