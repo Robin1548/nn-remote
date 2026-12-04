@@ -388,13 +388,14 @@ class TestRelayServer(unittest.IsolatedAsyncioTestCase):
 
         async def _drip():
             for b in b"GET /nn/healthz HTTP/1.1\r\nHost: x\r\n\r\n":
-                await asyncio.sleep(0.015)
+                # 间隔需明显大于 Windows 默认 15.625ms 计时器分辨率，避免同 tick 批量就绪
+                await asyncio.sleep(0.04)
                 reader.feed_data(bytes([b]))
 
         drip_task = asyncio.create_task(_drip())
         try:
             with self.assertRaises(asyncio.TimeoutError):
-                await relay_server.read_http_message(reader, timeout_s=0.05)
+                await relay_server.read_http_message(reader, timeout_s=0.12)
         finally:
             drip_task.cancel()
             await asyncio.gather(drip_task, return_exceptions=True)
